@@ -1,0 +1,55 @@
+//! Общий HTTP-клиент приложения: один пул соединений на весь процесс.
+
+use std::sync::Arc;
+
+use once_cell::sync::OnceCell;
+
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36";
+
+pub const ACCEPT_LANGUAGE: &str = "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7";
+
+static CLIENT: OnceCell<Arc<reqwest::Client>> = OnceCell::new();
+
+/// Клиент создаётся один раз: переиспользование пула соединений заметно
+/// ускоряет поиск и обложки по сравнению с `fetch()` на каждый запрос.
+pub fn http() -> Arc<reqwest::Client> {
+    CLIENT
+        .get_or_init(|| {
+            Arc::new(
+                reqwest::Client::builder()
+                    .user_agent(USER_AGENT)
+                    .timeout(std::time::Duration::from_secs(45))
+                    .connect_timeout(std::time::Duration::from_secs(15))
+                    .redirect(reqwest::redirect::Policy::limited(10))
+                    .build()
+                    .expect("не удалось создать HTTP-клиент"),
+            )
+        })
+        .clone()
+}
+
+/// Быстрый GET строкой с ретраями (аналог `httpJson` из platforms.js).
+pub async fn get_text(url: &str, headers: &[(&str, &str)], retries: u32) -> Option<(u16, String)> {
+    let client = http();
+    for attempt in 0..=retries {
+        let mut request = client
+            .get(url)
+            .header(reqwest::header::ACCEPT_LANGUAGE, ACCEPT_LANGUAGE);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        match request.send().await {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let text = response.text().await.unwrap_or_default();
+                return Some((status, text));
+            }
+            Err(_) if attempt < retries => {
+                tokio::time::sleep(std::time::Duration::from_millis(400 * (attempt as u64 + 1))).await;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}

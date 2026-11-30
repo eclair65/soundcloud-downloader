@@ -1,0 +1,24 @@
+# ---- build artifacts / local toolchains ----
+/rust/target/
+/.toolchain/
+/.dsh-tmp/
+node_modules/
+*.pdb
+*.log
+
+# ---- ready-to-run binaries (published as GitHub Release assets) ----
+/SoundCloud Downloader.exe
+*.zip
+/Microsoft.Web.WebView2.Core.dll
+/Microsoft.Web.WebView2.WinForms.dll
+/WebView2Loader.dll
+
+# ---- heavy third-party payloads (do not fit in git; shipped in the release) ----
+/resources/app/vendor/
+/resources/app/bin/
+/resources/app/app/
+/resources/app/package.json
+
+# ---- personal / runtime data (never commit) ----
+/data/
+/downloads/

@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SoundCloud Downloader — треки и плейлисты в MP3</title>
+    <link rel="icon" href="/favicon.png" type="image/png" />
+    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/switches.css" />
+  </head>
+    <body class="is-booting">
+    <div class="splash" id="splash" aria-hidden="true">
+      <div class="splash-inner">
+        <div class="splash-logo">
+          <svg viewBox="0 0 64 64" aria-hidden="true">
+            <circle cx="32" cy="32" r="26" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-width="2" />
+            <circle class="splash-ring" cx="32" cy="32" r="26" fill="none" stroke="url(#splashGrad)" stroke-width="2.5" stroke-linecap="round" />
+            <defs>
+              <linearGradient id="splashGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#ff3b00" />
+                <stop offset="55%" stop-color="#ff7a33" />
+                <stop offset="100%" stop-color="#ff3b00" />
+              </linearGradient>
+            </defs>
+            <g class="splash-bars">
+              <rect x="19" y="22" width="3.6" height="20" rx="1.8" fill="#ff6a1a" />
+              <rect x="25.2" y="16" width="3.6" height="32" rx="1.8" fill="#ff6a1a" />
+              <rect x="31.4" y="11" width="3.6" height="42" rx="1.8" fill="#ff7a33" />
+              <rect x="37.6" y="19" width="3.6" height="26" rx="1.8" fill="#ff6a1a" />
+              <rect x="43.8" y="26" width="3.6" height="12" rx="1.8" fill="#ff5b10" />
+            </g>
+          </svg>
+        </div>
+        <div class="splash-title">SoundCloud <span>Downloader</span></div>
+        <div class="splash-sub">Треки, плейлисты и обложки</div>
+        <div class="splash-bar"><i></i></div>
+      </div>
+    </div>
+    <svg class="svg-sprite" aria-hidden="true">
+      <symbol id="i-search" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2" />
+        <path d="m20 20-3.2-3.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </symbol>
+      <symbol id="i-download" viewBox="0 0 24 24">
+        <path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24">
+        <path d="M12 20s-7-4.4-7-9.2A4.2 4.2 0 0 1 12 7.6 4.2 4.2 0 0 1 19 10.8C19 15.6 12 20 12 20Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-playlist" viewBox="0 0 24 24">
+        <path d="M4 6h10M4 11h10M4 16h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        <path d="M18.5 11v7.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        <circle cx="16.6" cy="18.4" r="2" fill="none" stroke="currentColor" stroke-width="2" />
+        <path d="M18.5 11.2 21 9v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2.4h8A2 2 0 0 1 21 9.4V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-close" viewBox="0 0 24 24">
+        <path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24">
+        <path d="m5 12.6 4.4 4.4L19 7.4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24">
+        <path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-retry" viewBox="0 0 24 24">
+        <path d="M20 12a8 8 0 1 1-2.6-5.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        <path d="M20 4v4.4h-4.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24">
+        <path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-user" viewBox="0 0 24 24">
+        <circle cx="12" cy="8" r="3.6" fill="none" stroke="currentColor" stroke-width="2" />
+        <path d="M4.5 20a7.5 7.5 0 0 1 15 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24">
+        <path d="m12 3 2.3 5.6L20 11l-5.7 2.4L12 19l-2.3-5.6L4 11l5.7-2.4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M14 4h6v6M20 4l-9 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </symbol>
+      <symbol id="i-link" viewBox="0 0 24 24">
+        <path d="M10.6 13.4a4 4 0 0 0 5.7 0l2.7-2.7a4 4 0 0 0-5.7-5.7l-1.5 1.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M13.4 10.6a4 4 0 0 0-5.7 0l-2.7 2.7a4 4 0 0 0 5.7 5.7l1.5-1.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+    </svg>
+
+    <div class="bg-glow" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <a class="brand" href="/" id="brand">
+        <span class="brand-mark">
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M5 21c0-3.9 2.9-7.1 6.6-7.6M11.6 13.4C12.9 8.2 17.4 4.5 22.8 4.5c5.7 0 10.2 4.3 10.2 9.8 0 .9-.1 1.7-.3 2.5" fill="none" stroke="currentColor" stroke-width="0" />
+            <path d="M6 22.5c.6 0 1.1-.1 1.7-.2M4 19.9c0-3 2.3-5.5 5.2-5.5.4 0 .8 0 1.2.1M10.9 14.5C12.1 9.7 16.3 6.2 21.3 6.2c5.4 0 9.7 4.2 9.7 9.4 0 1-.2 2-.5 2.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            <circle cx="26.5" cy="24.2" r="2.6" fill="currentColor" />
+            <circle cx="20.2" cy="24.2" r="2.6" fill="currentColor" />
+            <circle cx="14" cy="24.2" r="2.6" fill="currentColor" />
+            <circle cx="7.8" cy="24.2" r="2.6" fill="currentColor" />
+          </svg>
+        </span>
+        <span class="brand-text">SoundCloud <b>Downloader</b></span>
+      </a>
+      <div class="topbar-actions">
+        <button class="btn btn-ghost" id="btn-downloads" title="Очередь загрузок">
+          <svg class="icon"><use href="#i-download" /></svg>
+          <span class="hide-sm">Загрузки</span>
+          <span class="count-badge" id="dl-badge" hidden>0</span>
+        </button>
+        <button class="btn btn-ghost btn-icon-only" id="btn-settings" title="Настройки">
+          <svg class="icon"><use href="#i-settings" /></svg>
+        </button>
+        <div id="auth-slot"></div>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="search-panel">
+        <form class="search-box" id="search-form" autocomplete="off">
+          <svg class="search-icon"><use href="#i-search" /></svg>
+          <input
+            id="search-input"
+            type="text"
+            placeholder="Вставьте ссылку SoundCloud, YouTube или Spotify — или найдите музыку по названию"
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-primary" id="btn-go">Открыть</button>
+        </form>
+        <div class="source-tabs" id="source-tabs" role="tablist">
+          <button class="source-tab active" data-source="soundcloud" role="tab">
+            <span class="source-dot sc"></span>SoundCloud
+          </button>
+          <button class="source-tab" data-source="youtube" role="tab">
+            <span class="source-dot yt"></span>YouTube
+          </button>
+          <button class="source-tab" data-source="spotify" role="tab">
+            <span class="source-dot sp"></span>Spotify
+          </button>
+        </div>
+        <div class="quick-row" id="quick-row"></div>
+      </section>
+
+      <section id="content" class="content" aria-live="polite"></section>
+    </main>
+
+    <div class="selection-bar" id="selection-bar" hidden>
+      <div class="sel-info">
+        <b id="sel-count">0</b>
+        <span id="sel-word">треков</span>
+        <span class="dot">·</span>
+        <span id="sel-duration">0:00</span>
+      </div>
+      <label class="quality-pick">
+        <span>MP3</span>
+        <select id="sel-quality">
+          <option value="320">320 kbps</option>
+          <option value="256">256 kbps</option>
+          <option value="192">192 kbps</option>
+          <option value="vbr">VBR (лучшее)</option>
+        </select>
+      </label>
+      <button class="btn btn-primary" id="btn-download-selected">
+        <svg class="icon"><use href="#i-download" /></svg>
+        <span id="btn-download-label">Скачать</span>
+      </button>
+      <button class="btn btn-ghost btn-icon-only" id="btn-clear-selection" title="Снять выделение">
+        <svg class="icon"><use href="#i-close" /></svg>
+      </button>
+    </div>
+
+    <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+    <aside class="drawer" id="drawer" hidden>
+      <div class="drawer-head">
+        <div>
+          <h2>Загрузки</h2>
+          <p id="drawer-sub">Очередь пуста</p>
+        </div>
+        <div class="drawer-head-actions">
+          <button class="btn btn-ghost btn-sm" id="btn-clear-finished">Очистить</button>
+          <button class="btn btn-ghost btn-icon-only" id="btn-close-drawer" title="Закрыть">
+            <svg class="icon"><use href="#i-close" /></svg>
+          </button>
+        </div>
+      </div>
+      <div class="drawer-list" id="downloads-list"></div>
+      <div class="drawer-foot">
+        <button class="btn btn-soft" id="btn-open-downloads">
+          <svg class="icon"><use href="#i-folder" /></svg>
+          Открыть папку загрузок
+        </button>
+      </div>
+    </aside>
+
+    <div class="modal-backdrop" id="modal-auth" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+        <button class="modal-close" data-close="modal-auth" title="Закрыть">
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+        <h2 id="auth-title">Подключить SoundCloud</h2>
+        <p class="modal-sub">
+          Подключение открывает ваши лайки и плейлисты, а также приватные и Go+ треки, к которым у вас есть доступ.
+        </p>
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="browser" role="tab">Через браузер</button>
+          <button class="tab" data-tab="token" role="tab">Вставить токен</button>
+        </div>
+        <div class="tab-panel active" data-panel="browser">
+          <p class="muted">
+            Приложение возьмёт cookie SoundCloud из вашего браузера. Читаются только cookie домена
+            soundcloud.com, пароль не запрашивается.
+          </p>
+          <div id="browser-list" class="browser-list"></div>
+          <p class="hint">
+            Работает, если вы уже вошли на soundcloud.com в этом браузере. Если браузер открыт и
+            cookie-база заблокирована — закройте его и попробуйте снова.
+          </p>
+        </div>
+        <div class="tab-panel" data-panel="token">
+          <ol class="steps">
+            <li>Откройте <a href="https://soundcloud.com" target="_blank" rel="noopener">soundcloud.com</a> и войдите в аккаунт.</li>
+            <li>Нажмите <kbd>F12</kbd> и перейдите на вкладку <b>Console</b>.</li>
+            <li>Вставьте команду <code>copy(document.cookie)</code> и нажмите Enter — cookie скопируются.</li>
+            <li>Вернитесь сюда и вставьте в поле ниже (<kbd>Ctrl</kbd>+<kbd>V</kbd>).</li>
+          </ol>
+          <details class="details">
+            <summary>Если в cookie нет oauth_token</summary>
+            <p class="muted">
+              Откройте <b>Application</b> (Application → Storage → Cookies → https://soundcloud.com),
+              найдите строку <code>oauth_token</code> и скопируйте её значение. Можно вставить и целую
+              строку <code>Cookie:</code> или cURL-запрос — приложение само найдёт токен.
+            </p>
+          </details>
+          <textarea id="token-input" class="token-input" rows="4" placeholder="oauth_token=... или строка Cookie целиком" spellcheck="false"></textarea>
+          <button class="btn btn-primary btn-block" id="btn-connect-token">Подключить</button>
+          <p class="hint">Токен хранится только на этом компьютере в папке приложения.</p>
+        </div>
+        <div class="modal-error" id="auth-error" hidden></div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="modal-spotify" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="spotify-title">
+        <button class="modal-close" data-close="modal-spotify" title="Закрыть">
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+        <h2 id="spotify-title">Подключение Spotify</h2>
+        <p class="modal-sub">
+          Нужно для «Моих лайков», профиля и плейлистов. Войдите на open.spotify.com в браузере,
+          затем импортируйте cookie или вставьте её вручную.
+        </p>
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="sp-browser" role="tab">Из браузера</button>
+          <button class="tab" data-tab="sp-token" role="tab">Вставить cookie</button>
+        </div>
+        <div class="tab-panel active" data-panel="sp-browser">
+          <p class="muted">
+            Приложение возьмёт cookie <code>sp_dc</code> из установленного браузера. Это тот же
+            способ, что и для SoundCloud.
+          </p>
+          <div id="sp-browser-list" class="browser-list"></div>
+          <p class="hint">
+            Если браузер защищает cookie новым шифрованием, используйте вкладку «Вставить cookie».
+          </p>
+        </div>
+        <div class="tab-panel" data-panel="sp-token">
+          <ol class="steps">
+            <li>Откройте <a href="https://open.spotify.com" target="_blank" rel="noopener">open.spotify.com</a> и войдите в аккаунт.</li>
+            <li>Нажмите <kbd>F12</kbd> → <b>Application</b> → <b>Storage</b> → <b>Cookies</b> → <b>https://open.spotify.com</b>.</li>
+            <li>Найдите cookie <code>sp_dc</code> и скопируйте её значение.</li>
+            <li>Вставьте сюда — можно строкой <code>sp_dc=...</code> или просто значением.</li>
+          </ol>
+          <textarea id="sp-token-input" class="token-input" rows="4" placeholder="sp_dc=... или значение cookie sp_dc" spellcheck="false"></textarea>
+          <button class="btn btn-primary btn-block" id="btn-connect-spotify">Подключить</button>
+          <p class="hint">Cookie хранится только на этом компьютере в data/settings.json.</p>
+        </div>
+        <div class="connected-row" id="spotify-connected" hidden></div>
+        <div class="modal-error" id="spotify-error" hidden></div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="modal-settings" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <button class="modal-close" data-close="modal-settings" title="Закрыть">
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+        <h2 id="settings-title">Настройки</h2>
+        <p class="modal-sub">Куда и как сохранять музыку.</p>
+
+        <div class="field">
+          <label for="set-folder">Папка загрузок</label>
+          <div class="folder-box">
+            <div class="folder-path">
+              <svg class="icon"><use href="#i-folder" /></svg>
+              <span id="set-folder-text" title="">…</span>
+            </div>
+            <input id="set-folder" type="hidden" value="" />
+            <button class="btn btn-soft btn-sm" id="btn-pick-folder">Изменить…</button>
+          </div>
+          <button class="link-btn" id="btn-open-folder">Открыть папку</button>
+        </div>
+
+        <div class="field">
+          <label>Качество MP3 по умолчанию</label>
+          <div class="segmented" id="set-quality">
+            <button type="button" data-q="320">320</button>
+            <button type="button" data-q="256">256</button>
+            <button type="button" data-q="192">192</button>
+            <button type="button" data-q="vbr">VBR</button>
+          </div>
+          <p class="hint">SoundCloud отдаёт поток AAC ~160 kbps — 320 kbps это максимально совместимый MP3.</p>
+        </div>
+
+        <div class="field">
+          <label>Обложки</label>
+          <label class="switch-row">
+            <input type="checkbox" id="set-embed" />
+            <span class="switch-body">
+              <span class="switch" aria-hidden="true"></span>
+              <span class="switch-label">Вшивать обложку в MP3 (ID3)</span>
+            </span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="set-cover-file" />
+            <span class="switch-body">
+              <span class="switch" aria-hidden="true"></span>
+              <span class="switch-label">Сохранять cover.jpg в папке плейлиста</span>
+            </span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label class="switch-row">
+            <input type="checkbox" id="set-folder-per-playlist" />
+            <span class="switch-body">
+              <span class="switch" aria-hidden="true"></span>
+              <span class="switch-label">Каждый плейлист — в отдельной папке</span>
+            </span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label for="set-template">Шаблон имени файла в плейлистах</label>
+          <input id="set-template" type="text" spellcheck="false" />
+          <p class="hint">{index} — номер, {artist} — автор, {title} — название, {playlist} — плейлист</p>
+        </div>
+
+        <button class="btn btn-primary btn-block" id="btn-save-settings">Сохранить</button>
+      </div>
+    </div>
+
+    <div class="toasts" id="toasts"></div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
