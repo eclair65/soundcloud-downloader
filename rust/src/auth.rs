@@ -186,6 +186,48 @@ fn join_path(base: &str, rest: &str) -> PathBuf {
     Path::new(base).join(rest)
 }
 
+fn browser_exe_name(id: &str) -> Option<&'static str> {
+    match id {
+        "chrome" => Some("chrome.exe"),
+        "chromium" => Some("chromium.exe"),
+        "edge" => Some("msedge.exe"),
+        "firefox" => Some("firefox.exe"),
+        "brave" => Some("brave.exe"),
+        "opera" => Some("opera.exe"),
+        "vivaldi" => Some("vivaldi.exe"),
+        _ => None,
+    }
+}
+
+/// Firefox из Microsoft Store: профили лежат в `LocalCache` пакета,
+/// а сам exe — внутри `WindowsApps` (туда обычный поиск по путям не смотрит).
+fn firefox_store_dirs(local: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut exes = Vec::new();
+    let mut profiles = Vec::new();
+
+    let packages = join_path(local, "Packages");
+    if let Ok(entries) = std::fs::read_dir(&packages) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("Mozilla.Firefox") {
+                continue;
+            }
+            let root = entry.path();
+            let dir = root.join("LocalCache/Roaming/Mozilla/Firefox/Profiles");
+            if dir.is_dir() {
+                profiles.push(dir);
+            }
+            let exe = root.join("VFS/ProgramFiles/Firefox Package Root/firefox.exe");
+            if exe.is_file() {
+                exes.push(exe);
+            }
+        }
+    }
+
+    (exes, profiles)
+}
+
 /// Какие браузеры вообще установлены — чтобы не показывать лишние кнопки.
 pub fn detect_browsers() -> Value {
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
@@ -193,7 +235,20 @@ pub fn detect_browsers() -> Value {
     let program_files_x86 = env_or("ProgramFiles(x86)", r"C:\Program Files (x86)");
     let appdata = std::env::var("APPDATA").unwrap_or_default();
 
-    let candidates: Vec<(&str, &str, Vec<PathBuf>)> = vec![
+    let (firefox_store_exes, firefox_store_profiles) = firefox_store_dirs(&local);
+    let mut firefox_exes = vec![
+        join_path(&program_files, "Mozilla Firefox/firefox.exe"),
+        join_path(&program_files_x86, "Mozilla Firefox/firefox.exe"),
+        join_path(&local, "Mozilla Firefox/firefox.exe"),
+        // Псевдоним приложения из Microsoft Store.
+        join_path(&local, "Microsoft/WindowsApps/firefox.exe"),
+    ];
+    firefox_exes.extend(firefox_store_exes);
+
+    let mut firefox_profiles = vec![join_path(&appdata, "Mozilla/Firefox/Profiles")];
+    firefox_profiles.extend(firefox_store_profiles);
+
+    let mut candidates: Vec<(&str, &str, Vec<PathBuf>, Vec<PathBuf>)> = vec![
         (
             "chrome",
             "Chrome",
@@ -202,6 +257,7 @@ pub fn detect_browsers() -> Value {
                 join_path(&program_files_x86, "Google/Chrome/Application/chrome.exe"),
                 join_path(&local, "Google/Chrome/Application/chrome.exe"),
             ],
+            vec![join_path(&local, "Google/Chrome/User Data")],
         ),
         (
             "edge",
@@ -209,16 +265,11 @@ pub fn detect_browsers() -> Value {
             vec![
                 join_path(&program_files_x86, "Microsoft/Edge/Application/msedge.exe"),
                 join_path(&program_files, "Microsoft/Edge/Application/msedge.exe"),
+                join_path(&local, "Microsoft/Edge/Application/msedge.exe"),
             ],
+            vec![join_path(&local, "Microsoft/Edge/User Data")],
         ),
-        (
-            "firefox",
-            "Firefox",
-            vec![
-                join_path(&program_files, "Mozilla Firefox/firefox.exe"),
-                join_path(&program_files_x86, "Mozilla Firefox/firefox.exe"),
-            ],
-        ),
+        ("firefox", "Firefox", firefox_exes, firefox_profiles),
         (
             "brave",
             "Brave",
@@ -229,6 +280,7 @@ pub fn detect_browsers() -> Value {
                 ),
                 join_path(&local, "BraveSoftware/Brave-Browser/Application/brave.exe"),
             ],
+            vec![join_path(&local, "BraveSoftware/Brave-Browser/User Data")],
         ),
         (
             "opera",
@@ -237,13 +289,50 @@ pub fn detect_browsers() -> Value {
                 join_path(&appdata, "Opera/Opera/opera.exe"),
                 join_path(&local, "Programs/Opera/opera.exe"),
             ],
+            vec![
+                join_path(&appdata, "Opera Software/Opera Stable"),
+                join_path(&local, "Opera Software/Opera Stable"),
+            ],
+        ),
+        (
+            "vivaldi",
+            "Vivaldi",
+            vec![
+                join_path(&program_files, "Vivaldi/Application/vivaldi.exe"),
+                join_path(&local, "Vivaldi/Application/vivaldi.exe"),
+            ],
+            vec![join_path(&local, "Vivaldi/User Data")],
+        ),
+        (
+            "chromium",
+            "Chromium",
+            vec![
+                join_path(&program_files, "Chromium/Application/chrome.exe"),
+                join_path(&local, "Chromium/Application/chrome.exe"),
+            ],
+            vec![join_path(&local, "Chromium/User Data")],
         ),
     ];
 
+    // Пути из реестра (`App Paths`): так находятся браузеры, установленные
+    // для пользователя или как MSIX-пакет (например, Firefox из Store).
+    for (id, _, exes, _) in candidates.iter_mut() {
+        let Some(exe) = browser_exe_name(id) else {
+            continue;
+        };
+        if let Some(path) = crate::winenv::app_path(exe) {
+            if !exes.contains(&path) {
+                exes.insert(0, path);
+            }
+        }
+    }
+
     let browsers: Vec<Value> = candidates
         .into_iter()
-        .filter(|(_, _, paths)| paths.iter().any(|path| path.exists()))
-        .map(|(id, name, _)| json!({ "id": id, "name": name }))
+        .filter(|(_, _, exes, data_dirs)| {
+            exes.iter().any(|path| path.is_file()) || data_dirs.iter().any(|path| path.is_dir())
+        })
+        .map(|(id, name, _, _)| json!({ "id": id, "name": name }))
         .collect();
 
     Value::Array(browsers)
@@ -293,11 +382,25 @@ fn browser_args(browser: &str, jar: &Path) -> Vec<String> {
     ]
 }
 
+/// Папка для временных файлов импорта: `data`, а если она недоступна
+/// на запись — системный TEMP (портативная сборка может лежать на диске
+/// только для чтения).
+fn import_dir() -> PathBuf {
+    let data = config::data_dir();
+    config::ensure_dir(&data);
+    let probe = data.join(".scd-cookie-probe");
+    match std::fs::write(&probe, b"ok") {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            data
+        }
+        Err(_) => std::env::temp_dir(),
+    }
+}
+
 /// Запускает `python -m yt_dlp …` с таймаутом 90 секунд и логом в `data`.
 async fn run_ytdlp(args: &[String]) -> AppResult<(i32, String)> {
-    let data_dir = config::data_dir();
-    config::ensure_dir(&data_dir);
-    let log_path = data_dir.join(format!("cookie-import-{}.log", now_ms()));
+    let log_path = import_dir().join(format!("cookie-import-{}.log", now_ms()));
 
     let log_file = std::fs::File::create(&log_path)?;
     let log_err = log_file.try_clone()?;
@@ -353,7 +456,7 @@ async fn run_ytdlp(args: &[String]) -> AppResult<(i32, String)> {
 /// Нужен и SoundCloud (`oauth_token`), и Spotify (`sp_dc`).
 pub(crate) async fn export_cookies_from_browser(browser: &str) -> AppResult<CookieExport> {
     ensure_browser(browser)?;
-    let jar = config::data_dir().join(format!("browser-{browser}-{}.txt", now_ms()));
+    let jar = import_dir().join(format!("browser-{browser}-{}.txt", now_ms()));
     let _ = std::fs::remove_file(&jar);
 
     let args = browser_args(browser, &jar);
@@ -406,8 +509,8 @@ pub(crate) fn browser_cookie_hint(code: i32, log: &str) -> String {
         return "Не удалось запустить импорт cookie.".to_string();
     }
     if DECRYPT_RE.is_match(log) {
-        return "Браузер защищает cookie новым шифрованием, автоматический импорт недоступен. \
-                Вставьте cookie вручную."
+        return "Chrome и Edge защищают cookie новым шифрованием, автоматический импорт из них \
+                недоступен. Попробуйте Firefox или вставьте cookie вручную."
             .to_string();
     }
     if BUSY_RE.is_match(log) {
@@ -432,8 +535,8 @@ fn soundcloud_browser_hint(code: i32, log: &str) -> String {
         return "Не удалось запустить импорт cookie.".to_string();
     }
     if DECRYPT_RE.is_match(log) {
-        return "Chrome защищает cookie новым шифрованием, автоматический импорт недоступен. \
-                Используйте вкладку «Вставить токен»."
+        return "Chrome и Edge защищают cookie новым шифрованием, автоматический импорт из них \
+                недоступен. Попробуйте Firefox или вкладку «Вставить токен»."
             .to_string();
     }
     if BUSY_RE.is_match(log) {

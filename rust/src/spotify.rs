@@ -236,6 +236,15 @@ async fn request_access_token(dc: &str) -> AppResult<TokenInfo> {
         .await
         .map_err(|err| AppError::new(502, format!("Не удалось связаться со Spotify: {err}")))?;
 
+    // Varnish отдаёт такую страницу, когда Spotify недоступен в регионе.
+    if status == 451 || (status == 403 && (text.contains("URL Blocked") || text.contains("54113"))) {
+        return Err(AppError::new(
+            403,
+            "Spotify недоступен в вашем регионе. Включите VPN или системный прокси \
+             и повторите — cookie sp_dc останется рабочей.",
+        ));
+    }
+
     if !(200..300).contains(&status) {
         let code = if status == 401 || status == 403 {
             401
@@ -372,7 +381,13 @@ async fn api_call(
                 401 => AppError::new(401, "Сессия Spotify истекла. Подключите Spotify заново."),
                 403 => AppError::new(
                     403,
-                    "Spotify запретил доступ к этим данным. Проверьте аккаунт.",
+                    "Spotify запретил доступ к этим данным. Если Spotify недоступен в вашем \
+                     регионе, включите VPN или системный прокси.",
+                ),
+                451 => AppError::new(
+                    451,
+                    "Spotify недоступен в вашем регионе. Включите VPN или системный прокси \
+                     и повторите.",
                 ),
                 429 => AppError::new(
                     429,

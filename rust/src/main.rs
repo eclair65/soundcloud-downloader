@@ -13,6 +13,7 @@ mod server;
 mod shell;
 mod spotify;
 mod util;
+mod winenv;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

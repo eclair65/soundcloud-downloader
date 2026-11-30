@@ -16,12 +16,22 @@ static CLIENT: OnceCell<Arc<reqwest::Client>> = OnceCell::new();
 pub fn http() -> Arc<reqwest::Client> {
     CLIENT
         .get_or_init(|| {
+            let mut builder = reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .timeout(std::time::Duration::from_secs(45))
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::limited(10));
+
+            // Если в Windows включён системный прокси (VPN-клиенты часто
+            // настраивают именно его), используем тот же прокси, что и браузер.
+            if let Some(proxy) = crate::winenv::system_proxy() {
+                if let Ok(proxy) = reqwest::Proxy::all(&proxy) {
+                    builder = builder.proxy(proxy);
+                }
+            }
+
             Arc::new(
-                reqwest::Client::builder()
-                    .user_agent(USER_AGENT)
-                    .timeout(std::time::Duration::from_secs(45))
-                    .connect_timeout(std::time::Duration::from_secs(15))
-                    .redirect(reqwest::redirect::Policy::limited(10))
+                builder
                     .build()
                     .expect("не удалось создать HTTP-клиент"),
             )
