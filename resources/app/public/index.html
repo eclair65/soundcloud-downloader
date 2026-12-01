@@ -281,6 +281,13 @@
             <li>Найдите cookie <code>sp_dc</code> и скопируйте её значение.</li>
             <li>Вставьте сюда — можно строкой <code>sp_dc=...</code> или просто значением.</li>
           </ol>
+          <p class="hint">
+            Важно: <code>sp_dc</code> помечена как HttpOnly, поэтому <code>copy(document.cookie)</code>
+            её не покажет — в отличие от SoundCloud. Можно также скопировать заголовок
+            <code>Cookie</code> целиком: <kbd>F12</kbd> → <b>Network</b> → любой запрос к
+            open.spotify.com → <b>Headers</b> → <b>Request Headers</b> → <b>Cookie</b>,
+            либо вставить cURL-команду или JSON из Cookie-Editor.
+          </p>
           <textarea id="sp-token-input" class="token-input" rows="4" placeholder="sp_dc=... или значение cookie sp_dc" spellcheck="false"></textarea>
           <button class="btn btn-primary btn-block" id="btn-connect-spotify">Подключить</button>
           <p class="hint">Cookie хранится только на этом компьютере в data/settings.json.</p>

@@ -1427,9 +1427,26 @@
 
   async function connectSpotifyViaCookie() {
     const input = $('#sp-token-input');
-    const text = input ? input.value.trim() : '';
+    let text = input ? input.value.trim() : '';
     if (!text) {
       showSpotifyError('Вставьте cookie sp_dc или строку Cookie целиком.');
+      return;
+    }
+
+    // Экспорт из расширений вроде Cookie-Editor — JSON-массив объектов.
+    try {
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      const found = list.find((item) => item && (item.name === 'sp_dc' || item.Name === 'sp_dc'));
+      if (found) text = `sp_dc=${found.value ?? found.Value ?? ''}`;
+    } catch {}
+
+    if (!/sp_dc\s*=/i.test(text) && !/^[A-Za-z0-9._%+-]{20,}$/.test(text)) {
+      showSpotifyError(
+        'В этой строке нет sp_dc. Cookie sp_dc — HttpOnly, поэтому copy(document.cookie) ' +
+          'её не показывает. Откройте F12 → Application → Cookies → https://open.spotify.com → sp_dc, ' +
+          'либо скопируйте заголовок Cookie целиком из вкладки Network.'
+      );
       return;
     }
     const btn = $('#btn-connect-spotify');
