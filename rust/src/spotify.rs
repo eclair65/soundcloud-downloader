@@ -21,6 +21,9 @@ const API_BASE: &str = "https://api.spotify.com/v1/";
 const TOKEN_URL: &str =
     "https://open.spotify.com/get_access_token?reason=transport&productType=web_player";
 const TOKEN_LIFETIME_MS: u64 = 30 * 60 * 1000;
+/// DPI и VPN иногда рвут TLS-соединение, поэтому советуем проверить сеть.
+const CONNECT_ERROR: &str = "Не удалось соединиться со Spotify. Проверьте интернет и включите \
+     VPN или системный прокси — Spotify недоступен в некоторых регионах.";
 
 /// Заглушка «значения нет» — чтобы не тащить `Option` через всю нормализацию.
 static NULL_VALUE: Value = Value::Null;
@@ -216,25 +219,47 @@ struct TokenInfo {
     expires_at_ms: u64,
 }
 
+/// Отправляет запрос токена с повторами: сеть (особенно через VPN/DPI)
+/// иногда рвёт TLS-соединение, и одна неудачная попытка ещё не приговор.
+async fn send_token_request(dc: &str) -> Result<reqwest::Response, reqwest::Error> {
+    let mut last_error = None;
+    for attempt in 0..3u64 {
+        let result = http()
+            .get(TOKEN_URL)
+            .header("user-agent", USER_AGENT)
+            .header("accept", "application/json")
+            .header("accept-language", ACCEPT_LANGUAGE)
+            .header("app-platform", "WebPlayer")
+            .header("origin", "https://open.spotify.com")
+            .header("referer", "https://open.spotify.com/")
+            .header("cookie", format!("sp_dc={dc}"))
+            .send()
+            .await;
+
+        match result {
+            Ok(response) => return Ok(response),
+            Err(err) => {
+                last_error = Some(err);
+                if attempt < 2 {
+                    let delay = 600 * (attempt + 1);
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+            }
+        }
+    }
+    Err(last_error.expect("цикл всегда выполняет хотя бы одну попытку"))
+}
+
 async fn request_access_token(dc: &str) -> AppResult<TokenInfo> {
-    let response = http()
-        .get(TOKEN_URL)
-        .header("user-agent", USER_AGENT)
-        .header("accept", "application/json")
-        .header("accept-language", ACCEPT_LANGUAGE)
-        .header("app-platform", "WebPlayer")
-        .header("origin", "https://open.spotify.com")
-        .header("referer", "https://open.spotify.com/")
-        .header("cookie", format!("sp_dc={dc}"))
-        .send()
+    let response = send_token_request(dc)
         .await
-        .map_err(|err| AppError::new(502, format!("Не удалось связаться со Spotify: {err}")))?;
+        .map_err(|_| AppError::new(502, CONNECT_ERROR))?;
 
     let status = response.status().as_u16();
     let text = response
         .text()
         .await
-        .map_err(|err| AppError::new(502, format!("Не удалось связаться со Spotify: {err}")))?;
+        .map_err(|_| AppError::new(502, CONNECT_ERROR))?;
 
     // Varnish отдаёт такую страницу, когда Spotify недоступен в регионе.
     if status == 451 || (status == 403 && (text.contains("URL Blocked") || text.contains("54113"))) {
@@ -345,6 +370,7 @@ async fn api_call(
 ) -> AppResult<Value> {
     let client = http();
     let mut attempt = attempt;
+    let mut net_retries = 0u8;
 
     loop {
         let bearer = match token {
@@ -353,18 +379,22 @@ async fn api_call(
         };
         let url = build_url(path, query)?;
 
-        let response = client
+        let response = match client
             .get(url)
             .header("authorization", format!("Bearer {bearer}"))
             .header("accept", "application/json")
             .send()
             .await
-            .map_err(|err| {
-                AppError::new(
-                    502,
-                    format!("Сетевая ошибка при обращении к Spotify: {err}"),
-                )
-            })?;
+        {
+            Ok(response) => response,
+            Err(_) if net_retries < 2 => {
+                net_retries += 1;
+                let delay = 600 * net_retries as u64;
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                continue;
+            }
+            Err(_) => return Err(AppError::new(502, CONNECT_ERROR)),
+        };
 
         let status = response.status().as_u16();
 

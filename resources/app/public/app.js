@@ -891,7 +891,7 @@
         state.error = null;
         toast(err.message, 'error', 7000);
       } else {
-        state.error = err.message;
+        state.error = spotifyErrorMessage(err.message);
       }
     } finally {
       state.loading = false;
@@ -1309,7 +1309,7 @@
         state.error = null;
         toast(err.message, 'error', 7000);
       } else {
-        state.error = err.message;
+        state.error = spotifyErrorMessage(err.message);
       }
     } finally {
       state.loading = false;
@@ -1372,10 +1372,25 @@
       <button class="btn btn-soft btn-sm" id="btn-spotify-logout">Отключить</button>`;
   }
 
+  function spotifyErrorMessage(message) {
+    const text = message || '';
+    if (
+      /error sending request|Не удалось связаться со Spotify|Сетевая ошибка при обращении к Spotify|tls|handshake|certificate/i.test(
+        text
+      )
+    ) {
+      return (
+        'Не удалось соединиться со Spotify. Проверьте интернет и включите VPN ' +
+        'или системный прокси: Spotify недоступен в некоторых регионах.'
+      );
+    }
+    return text;
+  }
+
   function showSpotifyError(message) {
     const el = $('#spotify-error');
     if (!el) return;
-    el.textContent = message || '';
+    el.textContent = spotifyErrorMessage(message);
     el.hidden = !message;
   }
 
