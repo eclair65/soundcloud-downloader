@@ -160,7 +160,8 @@ pub async fn connect_with_token(text: &str) -> AppResult<Value> {
 
     let (verified, user) = crate::sc::verify_token(&token).await?;
     config::save_settings(&json!({ "oauthToken": verified.clone() }))?;
-    write_cookies_file(Some(&verified))?;
+    // Постоянный cookies.txt больше не нужен: файл создаётся только на время
+    // загрузки из токена в защищённом хранилище.
     Ok(user)
 }
 

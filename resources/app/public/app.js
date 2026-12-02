@@ -46,6 +46,38 @@
     return `${n} Б`;
   }
 
+  function fmtDate(ms) {
+    const n = Number(ms) || 0;
+    if (!n) return '';
+    try {
+      return new Date(n).toLocaleString('ru-RU', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
+  }
+
+  const SOURCE_LABELS = {
+    soundcloud: 'SoundCloud',
+    youtube: 'YouTube',
+    spotify: 'Spotify',
+  };
+
+  const STATUS_LABELS = {
+    queued: 'В очереди',
+    downloading: 'Загружается',
+    processing: 'Обработка',
+    done: 'Готово',
+    skipped: 'Уже скачан',
+    error: 'Ошибка',
+    canceled: 'Отменено',
+  };
+
   const RESOURCE_LABELS = {
     tracks: 'Треки',
     likes: 'Лайки',
@@ -60,6 +92,7 @@
     folder: '<svg class="icon" viewBox="0 0 24 24"><use href="#i-folder"/></svg>',
     close: '<svg class="icon" viewBox="0 0 24 24"><use href="#i-close"/></svg>',
     retry: '<svg class="icon" viewBox="0 0 24 24"><use href="#i-retry"/></svg>',
+    trash: '<svg class="icon" viewBox="0 0 24 24"><use href="#i-trash"/></svg>',
     heart: '<svg class="icon" viewBox="0 0 24 24"><use href="#i-heart"/></svg>',
     playlist: '<svg class="icon" viewBox="0 0 24 24"><use href="#i-playlist"/></svg>',
     chevron: '<svg class="icon" viewBox="0 0 24 24"><use href="#i-chevron"/></svg>',
@@ -90,6 +123,11 @@
     spotifyProfileUrl: null,
     spotifyPending: null,
     pendingYoutubeProfile: false,
+    historyItems: [],
+    historyLoading: false,
+    components: null,
+    updateInfo: null,
+    updateBusy: false,
   };
 
   /** Переключение вкладки источника поиска. */
@@ -811,6 +849,11 @@
             ${
               ['done', 'skipped'].includes(job.status)
                 ? `<button class="icon-btn" data-action="open" data-path="${esc(job.dir)}" data-file="${esc(job.file || '')}" title="Открыть папку">${ICON.folder}</button>`
+                : ''
+            }
+            ${
+              !canCancel
+                ? `<button class="icon-btn" data-action="remove" data-id="${job.id}" title="Убрать из очереди">${ICON.close}</button>`
                 : ''
             }
           </div>
@@ -1539,6 +1582,8 @@
         state.downloads = data.jobs || [];
         state.history = data.history || [];
         renderDownloads();
+        const historyModal = $('#modal-history');
+        if (historyModal && !historyModal.hidden) loadHistory();
       } catch {
         /* ignore */
       }
@@ -1734,6 +1779,18 @@
         return;
       }
 
+      const hAction = target.closest('[data-hact]');
+      if (hAction) {
+        handleHistoryAction(hAction);
+        return;
+      }
+
+      const cmpAction = target.closest('[data-cmp-action]');
+      if (cmpAction) {
+        componentAction(cmpAction.dataset.cmpAction, cmpAction.dataset.component);
+        return;
+      }
+
       const dlAction = target.closest('[data-action]');
       if (dlAction) {
         handleDownloadAction(dlAction);
@@ -1774,6 +1831,54 @@
       }
     });
 
+    $('#btn-clear-all').addEventListener('click', async () => {
+      if (!confirm('Очистить всю очередь? Активные загрузки будут остановлены, незавершённые файлы удалены.')) {
+        return;
+      }
+      try {
+        await api('/api/downloads/clear-all', { method: 'POST' });
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('#btn-history').addEventListener('click', openHistory);
+
+    ['#history-search', '#history-source', '#history-status', '#history-sort'].forEach((selector) => {
+      const el = $(selector);
+      if (!el) return;
+      el.addEventListener('input', renderHistory);
+      el.addEventListener('change', renderHistory);
+    });
+
+    $('#btn-history-clear').addEventListener('click', async () => {
+      if (!confirm('Очистить всю историю? Музыкальные файлы останутся на диске.')) return;
+      try {
+        await api('/api/history', { method: 'DELETE' });
+        state.historyItems = [];
+        renderHistory();
+        toast('История очищена, файлы остались');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('#btn-update-now').addEventListener('click', installUpdate);
+    $('#btn-update-later').addEventListener('click', () => {
+      const banner = $('#update-banner');
+      if (banner) banner.hidden = true;
+    });
+
+    $('#btn-components-check').addEventListener('click', checkComponents);
+    $('#btn-open-logs').addEventListener('click', async () => {
+      try {
+        await api('/api/logs/open', { method: 'POST' });
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+    $('#btn-copy-diag').addEventListener('click', copyDiagnostics);
+
     $('#btn-open-downloads').addEventListener('click', async (event) => {
       const btn = event.currentTarget;
       if (btn.dataset.busy === '1') return;
@@ -1792,6 +1897,8 @@
     $('#btn-settings').addEventListener('click', () => {
       applySettingsToForm();
       openModal('modal-settings');
+      loadComponents();
+      checkAppUpdate(false);
     });
 
     $('#btn-save-settings').addEventListener('click', saveSettingsForm);
@@ -1894,6 +2001,342 @@
       } catch (err) {
         toast(err.message, 'error', 7000);
       }
+      return;
+    }
+    if (action === 'remove') {
+      try {
+        await api(`/api/downloads/${button.dataset.id}`, { method: 'DELETE' });
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+  }
+
+  /* ------------------------------- история ----------------------------- */
+
+  async function openHistory() {
+    openModal('modal-history');
+    await loadHistory();
+  }
+
+  async function loadHistory() {
+    if (state.historyLoading) return;
+    state.historyLoading = true;
+    const list = $('#history-list');
+    if (list && !state.historyItems.length) {
+      list.innerHTML = '<div class="history-empty">Загружаем историю…</div>';
+    }
+    try {
+      const res = await api('/api/history');
+      state.historyItems = Array.isArray(res.items) ? res.items : [];
+      renderHistory();
+    } catch (err) {
+      if (list) {
+        list.innerHTML = `<div class="history-empty error">${esc(err.message)}</div>`;
+      }
+    } finally {
+      state.historyLoading = false;
+    }
+  }
+
+  function historyFiltered() {
+    const query = ($('#history-search') ? $('#history-search').value : '').trim().toLowerCase();
+    const source = $('#history-source') ? $('#history-source').value : '';
+    const status = $('#history-status') ? $('#history-status').value : '';
+    const sort = $('#history-sort') ? $('#history-sort').value : 'new';
+    let items = state.historyItems.slice();
+    if (query) {
+      items = items.filter((item) =>
+        [item.title, item.artist, item.playlistTitle, item.file]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(query))
+      );
+    }
+    if (source) items = items.filter((item) => (item.source || 'soundcloud') === source);
+    if (status) items = items.filter((item) => (item.status || 'done') === status);
+    if (sort === 'old') {
+      items.sort((a, b) => (a.finishedAt || 0) - (b.finishedAt || 0));
+    } else if (sort === 'title') {
+      items.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'ru'));
+    } else {
+      items.sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
+    }
+    return items;
+  }
+
+  function renderHistory() {
+    const list = $('#history-list');
+    if (!list) return;
+    const items = historyFiltered();
+    if (!items.length) {
+      list.innerHTML = `<div class="history-empty">${
+        state.historyItems.length ? 'Ничего не найдено.' : 'История пока пуста.'
+      }</div>`;
+      return;
+    }
+    list.innerHTML = items
+      .map((item) => {
+        const status = item.status || 'done';
+        const file = item.file || '';
+        const subtitle = [
+          item.artist ? esc(item.artist) : '',
+          item.playlistTitle ? esc(item.playlistTitle) : '',
+          SOURCE_LABELS[item.source] || esc(item.source || ''),
+          fmtDate(item.finishedAt),
+          item.fileSize ? fmtBytes(item.fileSize) : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return `
+        <div class="history-item">
+          <div class="history-main">
+            <div class="history-title" title="${esc(item.title)}">${esc(item.title || 'Без названия')}</div>
+            <div class="history-sub">${subtitle}</div>
+            <div class="history-meta">
+              <span class="status-pill status-${esc(status)}">${esc(STATUS_LABELS[status] || status)}</span>
+              ${item.error ? `<span class="history-error" title="${esc(item.error)}">${esc(item.error)}</span>` : ''}
+            </div>
+          </div>
+          <div class="history-actions">
+            <button class="icon-btn" data-hact="retry" data-id="${esc(item.id)}" title="Повторить загрузку">${ICON.retry}</button>
+            <button class="icon-btn" data-hact="open" data-dir="${esc(item.dir || '')}" data-file="${esc(file)}" title="Открыть файл в папке">${ICON.folder}</button>
+            <button class="icon-btn danger" data-hact="delete-file" data-id="${esc(item.id)}" data-title="${esc(item.title)}" title="Удалить файл с диска">${ICON.close}</button>
+            <button class="icon-btn" data-hact="forget" data-id="${esc(item.id)}" title="Удалить только запись (файл останется)">${ICON.trash || ICON.close}</button>
+          </div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  async function handleHistoryAction(button) {
+    const action = button.dataset.hact;
+    const id = button.dataset.id;
+    if (action === 'open') {
+      try {
+        const body = {};
+        if (button.dataset.dir) body.path = button.dataset.dir;
+        if (button.dataset.file) body.file = button.dataset.file;
+        await api('/api/open-folder', { method: 'POST', body });
+      } catch (err) {
+        toast(err.message, 'error', 7000);
+      }
+      return;
+    }
+    if (action === 'retry') {
+      try {
+        await api(`/api/history/${id}/retry`, { method: 'POST' });
+        toast('Загрузка добавлена в очередь', 'success');
+        closeModal('modal-history');
+        openDrawer();
+      } catch (err) {
+        toast(err.message, 'error', 7000);
+      }
+      return;
+    }
+    if (action === 'forget') {
+      if (!confirm('Удалить запись из истории? Музыкальный файл останется на диске.')) return;
+      try {
+        await api(`/api/history/${id}`, { method: 'DELETE' });
+        state.historyItems = state.historyItems.filter((item) => item.id !== id);
+        renderHistory();
+        toast('Запись удалена, файл остался');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      return;
+    }
+    if (action === 'delete-file') {
+      const title = button.dataset.title || 'этот трек';
+      if (
+        !confirm(
+          `Удалить файл «${title}» с диска?\n\nЭто необратимо. Запись истории тоже будет удалена.`
+        )
+      ) {
+        return;
+      }
+      try {
+        await api(`/api/history/${id}/file`, { method: 'DELETE' });
+        state.historyItems = state.historyItems.filter((item) => item.id !== id);
+        renderHistory();
+        toast('Файл удалён', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+  }
+
+  /* ---------------------------- обновления ----------------------------- */
+
+  async function checkAppUpdate(showResult = false) {
+    try {
+      const info = await api('/api/update/check');
+      state.updateInfo = info;
+      if (info && info.ok && info.available) {
+        const banner = $('#update-banner');
+        const title = $('#update-title');
+        const notes = $('#update-notes');
+        if (title) title.textContent = `Доступна версия ${info.latest}`;
+        if (notes) {
+          const text = String(info.notes || '').split('\n').filter(Boolean).slice(0, 2).join(' ');
+          notes.textContent = text ? `— ${text}` : '';
+        }
+        if (banner) banner.hidden = false;
+        if (showResult) toast(`Доступна новая версия ${info.latest}`, 'info', 6000);
+      } else if (showResult && info && info.error) {
+        toast(info.error, 'info', 6000);
+      }
+    } catch (err) {
+      if (showResult) toast(err.message, 'error', 6000);
+    }
+  }
+
+  async function installUpdate() {
+    if (state.updateBusy) return;
+    const button = $('#btn-update-now');
+    state.updateBusy = true;
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Скачиваем…';
+    }
+    try {
+      const info = state.updateInfo || {};
+      const res = await api('/api/update/download', { method: 'POST' });
+      const version = res.version || info.latest || '';
+      toast(`Обновление ${version} скачано и проверено`, 'success', 6000);
+      const restart = confirm(
+        'Обновление скачано и проверено. Установить сейчас?\n\n' +
+          'Приложение закроется, заменит свои файлы и запустится снова.\n' +
+          'Настройки, история и скачанная музыка (папки data и downloads) не затрагиваются.'
+      );
+      if (restart) {
+        await api('/api/update/install', { method: 'POST' });
+        toast('Приложение перезапускается для установки обновления…', 'info', 8000);
+      } else {
+        toast('Обновление скачано. Установить его можно позже в настройках.', 'info', 6000);
+      }
+      const banner = $('#update-banner');
+      if (banner && restart) banner.hidden = true;
+    } catch (err) {
+      toast(err.message, 'error', 9000);
+    } finally {
+      state.updateBusy = false;
+      if (button) {
+        button.disabled = false;
+        button.textContent = 'Обновить';
+      }
+    }
+  }
+
+  /* ----------------------------- компоненты ---------------------------- */
+
+  async function loadComponents() {
+    try {
+      const info = await api('/api/components');
+      renderComponents(info);
+    } catch {
+      /* компоненты не критичны для работы */
+    }
+  }
+
+  function renderComponents(info) {
+    state.components = info || {};
+    const ytdlp = $('#cmp-ytdlp');
+    const ffmpeg = $('#cmp-ffmpeg');
+    if (ytdlp) {
+      ytdlp.textContent = info.ytdlp
+        ? `${info.ytdlp}${info.latestYtdlp && info.latestYtdlp !== info.ytdlp ? ` → ${info.latestYtdlp}` : ''}`
+        : 'не найден';
+    }
+    if (ffmpeg) {
+      ffmpeg.textContent = info.ffmpeg
+        ? `${info.ffmpeg}${info.latestFfmpeg && info.latestFfmpeg !== info.ffmpeg ? ` → ${info.latestFfmpeg}` : ''}`
+        : 'не найден';
+    }
+    const checked = $('#cmp-checked');
+    if (checked) {
+      checked.textContent = info.checkedAt
+        ? `Последняя проверка: ${fmtDate(info.checkedAt)}`
+        : 'Последняя проверка: —';
+    }
+  }
+
+  async function checkComponents() {
+    const button = $('#btn-components-check');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Проверяем…';
+    }
+    try {
+      const info = await api('/api/components/check', { method: 'POST' });
+      renderComponents(info);
+      if (info.error) {
+        toast(info.error, 'info', 6000);
+      } else if (info.ytdlpAvailable || info.ffmpegAvailable) {
+        toast('Есть обновления компонентов', 'info');
+      } else {
+        toast('Компоненты актуальны', 'success');
+      }
+    } catch (err) {
+      toast(err.message, 'error', 6000);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.innerHTML =
+          '<svg class="icon"><use href="#i-refresh" /></svg> Проверить обновления';
+      }
+    }
+  }
+
+  async function componentAction(action, component) {
+    const name = component === 'ffmpeg' ? 'FFmpeg' : 'yt-dlp';
+    if (action === 'rollback') {
+      if (!confirm(`Откатить ${name} к предыдущей версии из резервной копии?`)) return;
+    }
+    const endpoint = action === 'rollback' ? '/api/components/rollback' : '/api/components/update';
+    try {
+      toast(`${action === 'rollback' ? 'Откатываем' : 'Обновляем'} ${name}…`, 'info', 4000);
+      const res = await api(endpoint, { method: 'POST', body: { component } });
+      toast(`${name}: ${res.current || 'готово'}`, 'success', 6000);
+      await loadComponents();
+    } catch (err) {
+      toast(err.message, 'error', 9000);
+    }
+  }
+
+  /* ---------------------------- диагностика ---------------------------- */
+
+  async function copyDiagnostics() {
+    const button = $('#btn-copy-diag');
+    if (button) button.disabled = true;
+    try {
+      const res = await api('/api/diagnostics');
+      const text = String(res.text || '');
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        try {
+          copied = document.execCommand('copy');
+        } catch {
+          copied = false;
+        }
+        area.remove();
+      }
+      toast(
+        copied ? 'Диагностика скопирована в буфер обмена' : 'Не удалось скопировать автоматически',
+        copied ? 'success' : 'error'
+      );
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      if (button) button.disabled = false;
     }
   }
 
@@ -1936,6 +2379,8 @@
   async function checkHealth() {
     try {
       const health = await api('/api/health');
+      const version = $('#diag-version');
+      if (version) version.textContent = health.version || '—';
       if (!health.python || !health.ffmpeg) {
         toast('Не найдены встроенные компоненты (Python/FFmpeg). Переустановите папку приложения.', 'error', 9000);
       }
@@ -1975,6 +2420,8 @@
     }
     finishSplash();
     checkHealth();
+    // Проверка обновления не блокирует запуск и молча пропускается без сети.
+    setTimeout(() => checkAppUpdate(false), 1500);
   }
 
   document.addEventListener('DOMContentLoaded', boot);

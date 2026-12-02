@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version without the leading v (for example 2.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build portable + installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHON_VERSION: '3.12.10'
+      PYTHON_EMBED_URL: 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
+      FFMPEG_URL: 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $version = '${{ github.ref_name }}'.TrimStart('v')
+          } else {
+            $version = '${{ inputs.version }}'
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid version: '$version'"
+          }
+          $cargo = (Select-String -Path rust/Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $tauri = (Get-Content rust/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($cargo -ne $version) { throw "Cargo.toml version $cargo does not match $version" }
+          if ($tauri -ne $version) { throw "tauri.conf.json version $tauri does not match $version" }
+          "value=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Version: $version"
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build release
+        run: cargo build --release --manifest-path rust/Cargo.toml
+
+      - name: Verify executable
+        run: |
+          $exe = 'rust/target/release/soundcloud-downloader.exe'
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $size = (Get-Item $exe).Length
+          if ($size -lt 3MB) { throw "Executable looks too small: $size bytes" }
+          Write-Host ("Executable: {0:N0} bytes" -f $size)
+
+      - name: Stage portable application
+        run: |
+          $version = '${{ steps.version.outputs.value }}'
+          $package = 'package'
+          if (Test-Path $package) { Remove-Item $package -Recurse -Force }
+          New-Item -ItemType Directory -Path $package | Out-Null
+
+          Copy-Item 'rust/target/release/soundcloud-downloader.exe' "$package/SoundCloud Downloader.exe"
+          Copy-Item 'README.md', 'README.txt', 'screenshot.png', 'CHANGELOG.md' $package
+          Copy-Item 'resources/app/public' "$package/resources/app/public" -Recurse
+
+      - name: Bundle portable Python + yt-dlp
+        run: |
+          $python = 'package/resources/app/vendor/python'
+          New-Item -ItemType Directory -Path $python -Force | Out-Null
+
+          $zip = Join-Path $env:RUNNER_TEMP 'python-embed.zip'
+          Invoke-WebRequest -Uri $env:PYTHON_EMBED_URL -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $python -Force
+
+          $meta = Invoke-RestMethod -Uri 'https://pypi.org/pypi/yt-dlp/json'
+          $wheel = $meta.urls | Where-Object { $_.filename -like '*.whl' } | Select-Object -First 1
+          if (-not $wheel) { throw 'yt-dlp wheel not found on PyPI' }
+          $wheelFile = Join-Path $env:RUNNER_TEMP 'yt_dlp.zip'
+          Invoke-WebRequest -Uri $wheel.url -OutFile $wheelFile
+          $unpacked = Join-Path $env:RUNNER_TEMP 'yt_dlp_unpacked'
+          if (Test-Path $unpacked) { Remove-Item $unpacked -Recurse -Force }
+          Expand-Archive -Path $wheelFile -DestinationPath $unpacked -Force
+          Copy-Item (Join-Path $unpacked 'yt_dlp') (Join-Path $python 'yt_dlp') -Recurse -Force
+
+          & (Join-Path $python 'python.exe') -m yt_dlp --version
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled yt-dlp does not start' }
+
+      - name: Bundle FFmpeg
+        run: |
+          $bin = 'package/resources/app/bin/ffmpeg'
+          New-Item -ItemType Directory -Path $bin -Force | Out-Null
+
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $zip
+          $unpacked = Join-Path $env:RUNNER_TEMP 'ffmpeg_unpacked'
+          if (Test-Path $unpacked) { Remove-Item $unpacked -Recurse -Force }
+          Expand-Archive -Path $zip -DestinationPath $unpacked -Force
+
+          $ffmpeg = Get-ChildItem $unpacked -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $ffmpeg) { throw 'ffmpeg.exe not found in archive' }
+          $root = $ffmpeg.Directory.Parent
+          Copy-Item (Join-Path $root.FullName '*') $bin -Recurse -Force
+          & (Join-Path $bin 'bin/ffmpeg.exe') -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled FFmpeg does not start' }
+
+      - name: Create portable archive
+        run: |
+          $version = '${{ steps.version.outputs.value }}'
+          $dist = 'dist'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          $archive = "$dist/SoundCloud-Downloader-$version-windows-x64.zip"
+          if (Test-Path $archive) { Remove-Item $archive -Force }
+          tar -a -c -f $archive -C package .
+
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+          "$hash  $(Split-Path $archive -Leaf)" | Set-Content "$archive.sha256" -Encoding ASCII
+          Write-Host "SHA-256: $hash"
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        run: |
+          $version = '${{ steps.version.outputs.value }}'
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw 'ISCC.exe not found' }
+          & $iscc "/DMyAppVersion=$version" 'installer/setup.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.value }}
+          name: SoundCloud Downloader ${{ steps.version.outputs.value }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/SoundCloud-Downloader-${{ steps.version.outputs.value }}-windows-x64.zip
+            dist/SoundCloud-Downloader-${{ steps.version.outputs.value }}-windows-x64.zip.sha256
+            dist/SoundCloud-Downloader-${{ steps.version.outputs.value }}-setup.exe
+            CHANGELOG.md

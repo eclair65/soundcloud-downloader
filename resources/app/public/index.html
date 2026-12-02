@@ -88,6 +88,19 @@
         <path d="M14 4h6v6M20 4l-9 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
         <path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
       </symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2" />
+        <path d="M12 7.5V12l3 1.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="11" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2" />
+        <path d="M15 9V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24">
+        <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M20 20v-4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
       <symbol id="i-link" viewBox="0 0 24 24">
         <path d="M10.6 13.4a4 4 0 0 0 5.7 0l2.7-2.7a4 4 0 0 0-5.7-5.7l-1.5 1.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
         <path d="M13.4 10.6a4 4 0 0 0-5.7 0l-2.7 2.7a4 4 0 0 0 5.7 5.7l1.5-1.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -116,12 +129,26 @@
           <span class="hide-sm">Загрузки</span>
           <span class="count-badge" id="dl-badge" hidden>0</span>
         </button>
+        <button class="btn btn-ghost btn-icon-only" id="btn-history" title="История загрузок">
+          <svg class="icon"><use href="#i-clock" /></svg>
+        </button>
         <button class="btn btn-ghost btn-icon-only" id="btn-settings" title="Настройки">
           <svg class="icon"><use href="#i-settings" /></svg>
         </button>
         <div id="auth-slot"></div>
       </div>
     </header>
+
+    <div class="update-banner" id="update-banner" hidden>
+      <div class="update-banner-text">
+        <b id="update-title">Доступна новая версия</b>
+        <span id="update-notes"></span>
+      </div>
+      <div class="update-banner-actions">
+        <button class="btn btn-primary btn-sm" id="btn-update-now">Обновить</button>
+        <button class="btn btn-ghost btn-sm" id="btn-update-later">Позже</button>
+      </div>
+    </div>
 
     <main class="container">
       <section class="search-panel">
@@ -186,7 +213,8 @@
           <p id="drawer-sub">Очередь пуста</p>
         </div>
         <div class="drawer-head-actions">
-          <button class="btn btn-ghost btn-sm" id="btn-clear-finished">Очистить</button>
+          <button class="btn btn-ghost btn-sm" id="btn-clear-finished" title="Убрать завершённые задания">Очистить</button>
+          <button class="btn btn-ghost btn-sm" id="btn-clear-all" title="Очистить всю очередь">Очистить всё</button>
           <button class="btn btn-ghost btn-icon-only" id="btn-close-drawer" title="Закрыть">
             <svg class="icon"><use href="#i-close" /></svg>
           </button>
@@ -200,6 +228,41 @@
         </button>
       </div>
     </aside>
+
+    <div class="modal-backdrop" id="modal-history" hidden>
+      <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="history-title">
+        <button class="modal-close" data-close="modal-history" title="Закрыть">
+          <svg class="icon"><use href="#i-close" /></svg>
+        </button>
+        <h2 id="history-title">История загрузок</h2>
+        <p class="modal-sub">Удаление записи не удаляет сам файл. Файл можно удалить отдельно.</p>
+
+        <div class="history-toolbar">
+          <input id="history-search" class="history-search" type="search" placeholder="Поиск по названию или автору" spellcheck="false" />
+          <select id="history-source" title="Источник">
+            <option value="">Все источники</option>
+            <option value="soundcloud">SoundCloud</option>
+            <option value="youtube">YouTube</option>
+            <option value="spotify">Spotify</option>
+          </select>
+          <select id="history-status" title="Статус">
+            <option value="">Все статусы</option>
+            <option value="done">Готово</option>
+            <option value="skipped">Уже скачан</option>
+            <option value="error">Ошибка</option>
+            <option value="canceled">Отменено</option>
+          </select>
+          <select id="history-sort" title="Сортировка">
+            <option value="new">Сначала новые</option>
+            <option value="old">Сначала старые</option>
+            <option value="title">По названию</option>
+          </select>
+          <button class="btn btn-ghost btn-sm" id="btn-history-clear">Очистить историю</button>
+        </div>
+
+        <div class="history-list" id="history-list"></div>
+      </div>
+    </div>
 
     <div class="modal-backdrop" id="modal-auth" hidden>
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
@@ -242,7 +305,7 @@
           </details>
           <textarea id="token-input" class="token-input" rows="4" placeholder="oauth_token=... или строка Cookie целиком" spellcheck="false"></textarea>
           <button class="btn btn-primary btn-block" id="btn-connect-token">Подключить</button>
-          <p class="hint">Токен хранится только на этом компьютере в папке приложения.</p>
+          <p class="hint">Токен хранится только на этом компьютере в защищённом хранилище Windows и не попадает в settings.json.</p>
         </div>
         <div class="modal-error" id="auth-error" hidden></div>
       </div>
@@ -290,7 +353,7 @@
           </p>
           <textarea id="sp-token-input" class="token-input" rows="4" placeholder="sp_dc=... или значение cookie sp_dc" spellcheck="false"></textarea>
           <button class="btn btn-primary btn-block" id="btn-connect-spotify">Подключить</button>
-          <p class="hint">Cookie хранится только на этом компьютере в data/settings.json.</p>
+          <p class="hint">Cookie хранится только на этом компьютере в защищённом хранилище Windows и не попадает в settings.json.</p>
         </div>
         <div class="connected-row" id="spotify-connected" hidden></div>
         <div class="modal-error" id="spotify-error" hidden></div>
@@ -364,6 +427,50 @@
         </div>
 
         <button class="btn btn-primary btn-block" id="btn-save-settings">Сохранить</button>
+
+        <div class="settings-sep"></div>
+
+        <div class="field">
+          <label>Компоненты</label>
+          <div class="component-row">
+            <div class="component-name">
+              <b>yt-dlp</b>
+              <span id="cmp-ytdlp">не проверено</span>
+            </div>
+            <button class="btn btn-soft btn-sm" data-cmp-action="update" data-component="ytdlp">Обновить</button>
+            <button class="btn btn-ghost btn-sm" data-cmp-action="rollback" data-component="ytdlp">Откатить</button>
+          </div>
+          <div class="component-row">
+            <div class="component-name">
+              <b>FFmpeg</b>
+              <span id="cmp-ffmpeg">не проверено</span>
+            </div>
+            <button class="btn btn-soft btn-sm" data-cmp-action="update" data-component="ffmpeg">Обновить</button>
+            <button class="btn btn-ghost btn-sm" data-cmp-action="rollback" data-component="ffmpeg">Откатить</button>
+          </div>
+          <p class="hint" id="cmp-checked">Последняя проверка: —</p>
+          <button class="btn btn-soft btn-block" id="btn-components-check">
+            <svg class="icon"><use href="#i-refresh" /></svg>
+            Проверить обновления
+          </button>
+          <p class="hint">Обновление компонентов не запускается, пока идёт загрузка.</p>
+        </div>
+
+        <div class="field">
+          <label>Диагностика</label>
+          <p class="hint">Версия приложения: <span id="diag-version">…</span></p>
+          <div class="diag-actions">
+            <button class="btn btn-soft btn-sm" id="btn-open-logs">
+              <svg class="icon"><use href="#i-folder" /></svg>
+              Открыть журнал
+            </button>
+            <button class="btn btn-soft btn-sm" id="btn-copy-diag">
+              <svg class="icon"><use href="#i-copy" /></svg>
+              Скопировать диагностику
+            </button>
+          </div>
+          <p class="hint">В журнал не попадают пароли, токены и cookie.</p>
+        </div>
       </div>
     </div>
 

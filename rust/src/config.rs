@@ -21,6 +21,9 @@ use crate::error::{AppError, AppResult};
 const SETTINGS_FILE: &str = "settings.json";
 const HISTORY_FILE: &str = "history.json";
 const COOKIES_FILE: &str = "cookies.txt";
+const QUEUE_FILE: &str = "queue.json";
+const COMPONENTS_FILE: &str = "components.json";
+const SECRETS_FILE: &str = "secrets.dat";
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -99,6 +102,8 @@ impl Settings {
         out
     }
 
+    /// Секреты (`oauthToken`, `spotifyDc`) сюда не попадают: они лежат
+    /// в `secrets.dat` под DPAPI.
     fn to_json(&self) -> Value {
         json!({
             "downloadDir": self.download_dir.to_string_lossy(),
@@ -107,8 +112,6 @@ impl Settings {
             "savePlaylistCover": self.save_playlist_cover,
             "folderPerPlaylist": self.folder_per_playlist,
             "filenameTemplate": self.filename_template,
-            "oauthToken": self.oauth_token,
-            "spotifyDc": self.spotify_dc,
             "youtubeProfileUrl": self.youtube_profile_url,
             "spotifyProfileUrl": self.spotify_profile_url,
             "port": self.port,
@@ -232,6 +235,30 @@ pub fn history_path() -> PathBuf {
     data_dir().join(HISTORY_FILE)
 }
 
+pub fn queue_path() -> PathBuf {
+    data_dir().join(QUEUE_FILE)
+}
+
+pub fn components_path() -> PathBuf {
+    data_dir().join(COMPONENTS_FILE)
+}
+
+pub fn secrets_path() -> PathBuf {
+    data_dir().join(SECRETS_FILE)
+}
+
+pub fn updates_dir() -> PathBuf {
+    data_dir().join("updates")
+}
+
+pub fn backups_dir() -> PathBuf {
+    data_dir().join("component-backups")
+}
+
+pub fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 pub fn cookies_path() -> PathBuf {
     data_dir().join(COOKIES_FILE)
 }
@@ -255,6 +282,35 @@ fn load() -> Settings {
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .unwrap_or(Value::Null);
     let mut settings = Settings::from_json(&raw);
+
+    // Миграция 2.0 → 2.1: раньше токены лежали прямо в settings.json.
+    let legacy_token = settings.oauth_token.clone();
+    let legacy_dc = settings.spotify_dc.clone();
+    let mut secrets = crate::secrets::load();
+    if legacy_token.is_some() || legacy_dc.is_some() {
+        if secrets.oauth_token.is_none() {
+            secrets.oauth_token = legacy_token;
+        }
+        if secrets.spotify_dc.is_none() {
+            secrets.spotify_dc = legacy_dc;
+        }
+        match crate::secrets::save(&secrets) {
+            Ok(()) => {
+                crate::logging::info("secrets", "секреты перенесены из settings.json в DPAPI");
+                // Перезаписываем настройки уже без секретных полей.
+                persist(&settings);
+            }
+            Err(err) => {
+                crate::logging::error(
+                    "secrets",
+                    &format!("не удалось перенести секреты в DPAPI: {}", err.message),
+                );
+            }
+        }
+    }
+    settings.oauth_token = secrets.oauth_token;
+    settings.spotify_dc = secrets.spotify_dc;
+
     if std::fs::create_dir_all(&settings.download_dir).is_err() {
         settings.download_dir = downloads_dir();
         ensure_dir(&settings.download_dir);
@@ -268,8 +324,9 @@ pub fn settings() -> Settings {
 
 fn persist(settings: &Settings) {
     ensure_dir(&data_dir());
-    let text = serde_json::to_string_pretty(&settings.to_json()).unwrap_or_default();
-    let _ = std::fs::write(settings_path(), text);
+    if let Err(err) = crate::store::write_json(&settings_path(), &settings.to_json()) {
+        crate::logging::error("settings", &format!("не удалось сохранить настройки: {err}"));
+    }
 }
 
 /// Частичное обновление настроек из JSON-тела запроса.
@@ -312,10 +369,14 @@ pub fn save_settings(patch: &Value) -> AppResult<Settings> {
         }
     }
     if patch.get("oauthToken").is_some() {
-        guard.oauth_token = opt_string(patch.get("oauthToken"));
+        let value = opt_string(patch.get("oauthToken"));
+        crate::secrets::set_oauth(value.as_deref())?;
+        guard.oauth_token = value;
     }
     if patch.get("spotifyDc").is_some() {
-        guard.spotify_dc = opt_string(patch.get("spotifyDc"));
+        let value = opt_string(patch.get("spotifyDc"));
+        crate::secrets::set_spotify(value.as_deref())?;
+        guard.spotify_dc = value;
     }
     if patch.get("youtubeProfileUrl").is_some() {
         guard.youtube_profile_url = opt_string(patch.get("youtubeProfileUrl"));
@@ -329,7 +390,11 @@ pub fn save_settings(patch: &Value) -> AppResult<Settings> {
 
     let snapshot = guard.clone();
     drop(guard);
-    persist(&snapshot);
+    crate::store::write_json(&settings_path(), &snapshot.to_json()).map_err(|err| {
+        AppError::internal(format!(
+            "Не удалось сохранить настройки. Проверьте, что папка data доступна для записи: {err}"
+        ))
+    })?;
     Ok(snapshot)
 }
 

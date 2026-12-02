@@ -39,6 +39,32 @@ pub fn http() -> Arc<reqwest::Client> {
         .clone()
 }
 
+/// Скачивает файл целиком с ограничением размера.
+pub async fn download_bytes(url: &str, max: u64) -> Result<Vec<u8>, String> {
+    let response = http()
+        .get(url)
+        .header(reqwest::header::ACCEPT_LANGUAGE, ACCEPT_LANGUAGE)
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("сервер ответил кодом {}", response.status()));
+    }
+    if let Some(length) = response.content_length() {
+        if length > max {
+            return Err("файл слишком большой".to_string());
+        }
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|err| err.to_string())?;
+    if bytes.len() as u64 > max {
+        return Err("файл слишком большой".to_string());
+    }
+    Ok(bytes.to_vec())
+}
+
 /// Быстрый GET строкой с ретраями (аналог `httpJson` из platforms.js).
 pub async fn get_text(url: &str, headers: &[(&str, &str)], retries: u32) -> Option<(u16, String)> {
     let client = http();

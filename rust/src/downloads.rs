@@ -21,16 +21,20 @@ use crate::events;
 use crate::util;
 
 const LOG_DIR_NAME: &str = "logs";
-const MAX_HISTORY: usize = 300;
+const MAX_HISTORY: usize = 1000;
 const HISTORY_IN_STATE: usize = 30;
 const STALL_AFTER_MS: u64 = 120_000;
 const JOB_TIMEOUT_SECS: u64 = 45 * 60;
+const QUEUE_VERSION: u32 = 1;
+const QUEUE_SAVE_INTERVAL_MS: u64 = 1_500;
 
 #[derive(Debug, Clone)]
 pub struct Job {
     pub id: String,
     pub batch_id: String,
     pub url: String,
+    pub source: String,
+    pub source_url: String,
     pub title: String,
     pub artist: String,
     pub artwork: Option<String>,
@@ -72,6 +76,8 @@ impl Job {
             "artwork": self.artwork,
             "duration": self.duration,
             "url": self.url,
+            "source": self.source,
+            "sourceUrl": self.source_url,
             "playlistTitle": self.playlist_title,
             "number": self.number,
             "total": self.total,
@@ -86,6 +92,167 @@ impl Job {
             "createdAt": self.created_at,
         })
     }
+
+    /// Полная запись для `data/queue.json`.
+    fn queue_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "batchId": self.batch_id,
+            "url": self.url,
+            "source": self.source,
+            "sourceUrl": self.source_url,
+            "title": self.title,
+            "artist": self.artist,
+            "artwork": self.artwork,
+            "artworkFull": self.artwork_full,
+            "duration": self.duration,
+            "playlistTitle": self.playlist_title,
+            "number": self.number,
+            "total": self.total,
+            "dir": util::path_string(&self.dir),
+            "quality": self.quality,
+            "embedCover": self.embed_cover,
+            "status": self.status,
+            "progress": self.progress.round() as i64,
+            "error": self.error,
+            "file": self.file.as_ref().map(|p| util::path_string(p)),
+            "fileSize": self.file_size,
+            "createdAt": self.created_at,
+            "fileName": self.filename,
+            "attempts": self.attempts,
+        })
+    }
+
+    fn from_queue(value: &Value) -> Option<Job> {
+        let url = get_str(value, "url");
+        if url.is_empty() {
+            return None;
+        }
+        let dir = get_str(value, "dir");
+        let dir = if dir.is_empty() {
+            config::settings().download_dir
+        } else {
+            PathBuf::from(dir)
+        };
+        let title = {
+            let text = get_str(value, "title");
+            if text.is_empty() { "Без названия".to_string() } else { text }
+        };
+        let artist = {
+            let text = get_str(value, "artist");
+            if text.is_empty() { "Неизвестный автор".to_string() } else { text }
+        };
+        let number = get_u64(value, "number").max(1) as usize;
+        let playlist_title = get_str(value, "playlistTitle");
+        let playlist_title = if playlist_title.is_empty() {
+            None
+        } else {
+            Some(playlist_title)
+        };
+        let mut filename = get_str(value, "fileName");
+        if filename.is_empty() {
+            filename = util::format_filename(
+                "{artist} - {title}",
+                number,
+                &artist,
+                &title,
+                playlist_title.as_deref().unwrap_or(""),
+            );
+        }
+        let status = match get_str(value, "status").as_str() {
+            "done" => "done",
+            "skipped" => "skipped",
+            "error" => "error",
+            "canceled" => "canceled",
+            // Загрузка прервалась — после запуска ждёт продолжения.
+            _ => "queued",
+        }
+        .to_string();
+        let source = {
+            let text = get_str(value, "source");
+            if text.is_empty() {
+                detect_source(&url).to_string()
+            } else {
+                text
+            }
+        };
+        let source_url = {
+            let text = get_str(value, "sourceUrl");
+            if text.is_empty() { url.clone() } else { text }
+        };
+        let file = {
+            let text = get_str(value, "file");
+            if text.is_empty() { None } else { Some(PathBuf::from(text)) }
+        };
+        Some(Job {
+            id: get_str(value, "id"),
+            batch_id: get_str(value, "batchId"),
+            url,
+            source,
+            source_url,
+            title,
+            artist,
+            artwork: opt_str(value, "artwork"),
+            artwork_full: opt_str(value, "artworkFull"),
+            duration: value.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
+            playlist_title,
+            number,
+            total: get_u64(value, "total").max(1) as usize,
+            dir: dir.clone(),
+            quality: {
+                let text = get_str(value, "quality");
+                if text.is_empty() { "320K".to_string() } else { text }
+            },
+            embed_cover: value.get("embedCover").and_then(Value::as_bool).unwrap_or(true),
+            status,
+            progress: 0.0,
+            speed: None,
+            eta: None,
+            error: opt_str(value, "error"),
+            file,
+            file_size: value.get("fileSize").and_then(Value::as_u64),
+            created_at: get_u64(value, "createdAt"),
+            filename: filename.clone(),
+            file_path: dir.join(format!("{filename}.mp3")),
+            attempts: get_u64(value, "attempts") as u32,
+            cancel_requested: false,
+            already_downloaded: false,
+            error_text: None,
+            output_tail: String::new(),
+            stalled: false,
+            timed_out: false,
+            pid: None,
+        })
+    }
+}
+
+fn get_str(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn opt_str(value: &Value, key: &str) -> Option<String> {
+    let text = get_str(value, key);
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn get_u64(value: &Value, key: &str) -> u64 {
+    value.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn detect_source(url: &str) -> &'static str {
+    let lower = url.to_ascii_lowercase();
+    if lower.contains("spotify.com") || lower.contains("spotify:") {
+        return "spotify";
+    }
+    if lower.contains("youtube.com") || lower.contains("youtu.be") {
+        return "youtube";
+    }
+    "soundcloud"
 }
 
 struct Inner {
@@ -98,6 +265,8 @@ pub struct Engine {
     history: Mutex<Vec<Value>>,
     notify: Notify,
     last_activity_ms: AtomicU64,
+    last_queue_save_ms: AtomicU64,
+    queue_lock: Mutex<()>,
 }
 
 static ENGINE: Lazy<Arc<Engine>> = Lazy::new(|| Engine::start());
@@ -110,15 +279,26 @@ fn log_dir() -> PathBuf {
     config::data_dir().join(LOG_DIR_NAME)
 }
 
-/// Копия cookies.txt для одного задания: yt-dlp переписывает файл cookies при
+/// Копия cookies для одного задания: yt-dlp переписывает файл cookies при
 /// выходе и падает с PermissionError, если оригинал занят или только для чтения.
+/// Постоянный `cookies.txt` нужен только для совместимости со старой версией;
+/// в 2.1 файл создаётся на время загрузки из токена в защищённом хранилище.
 fn make_cookies_copy(job_id: &str) -> Option<PathBuf> {
+    let target = config::data_dir().join(format!("cookies-{job_id}.txt"));
     let source = config::cookies_path();
-    if !source.is_file() {
+    if source.is_file() {
+        std::fs::copy(&source, &target).ok()?;
+        return Some(target);
+    }
+    let token = settings().oauth_token?;
+    if token.trim().is_empty() {
         return None;
     }
-    let target = config::data_dir().join(format!("cookies-{job_id}.txt"));
-    std::fs::copy(&source, &target).ok()?;
+    let text = format!(
+        "# Netscape HTTP Cookie File\n# Created by SoundCloud Downloader\n\
+         .soundcloud.com\tTRUE\t/\tTRUE\t1893456000\toauth_token\t{token}\n"
+    );
+    std::fs::write(&target, text).ok()?;
     Some(target)
 }
 
@@ -135,15 +315,25 @@ impl Engine {
     fn start() -> Arc<Engine> {
         config::ensure_dir(&log_dir());
         let history = load_history();
+        let restored = load_queue();
+        let has_queued = restored.iter().any(|job| job.status == "queued");
         let engine = Arc::new(Engine {
             inner: Mutex::new(Inner {
-                jobs: Vec::new(),
+                jobs: restored,
                 active: None,
             }),
             history: Mutex::new(history),
             notify: Notify::new(),
             last_activity_ms: AtomicU64::new(util::now_ms()),
+            last_queue_save_ms: AtomicU64::new(0),
+            queue_lock: Mutex::new(()),
         });
+        if has_queued {
+            crate::logging::info("queue", "очередь восстановлена, продолжаем загрузки");
+            engine.notify.notify_one();
+        } else if !engine.inner.lock().unwrap().jobs.is_empty() {
+            crate::logging::info("queue", "очередь восстановлена");
+        }
 
         let worker = engine.clone();
         tokio::spawn(async move { worker.pump_loop().await });
@@ -204,6 +394,142 @@ impl Engine {
         events::emit("state", self.state());
     }
 
+    /* ------------------------------ очередь ----------------------------- */
+
+    /// Сохраняет очередь на диск. progress обновляется часто, поэтому без
+    /// `force` запись выполняется не чаще раза в 1,5 секунды.
+    fn save_queue(&self, force: bool) {
+        let now = util::now_ms();
+        if !force {
+            let last = self.last_queue_save_ms.load(Ordering::Relaxed);
+            if now.saturating_sub(last) < QUEUE_SAVE_INTERVAL_MS {
+                return;
+            }
+            if self
+                .last_queue_save_ms
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+            {
+                return;
+            }
+        } else {
+            self.last_queue_save_ms.store(now, Ordering::Relaxed);
+        }
+
+        let _guard = self.queue_lock.lock().unwrap();
+        let jobs: Vec<Value> = {
+            let inner = self.inner.lock().unwrap();
+            inner.jobs.iter().map(Job::queue_json).collect()
+        };
+        let value = json!({
+            "version": QUEUE_VERSION,
+            "savedAt": now,
+            "jobs": jobs,
+        });
+        if let Err(err) = crate::store::write_json(&config::queue_path(), &value) {
+            crate::logging::error("queue", &format!("не удалось сохранить очередь: {err}"));
+        }
+    }
+
+    pub fn save_now(&self) {
+        self.save_queue(true);
+    }
+
+    pub fn is_busy(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.active.is_some()
+            || inner.jobs.iter().any(|job| {
+                matches!(job.status.as_str(), "queued" | "downloading" | "processing")
+            })
+    }
+
+    pub fn summary(&self) -> String {
+        let inner = self.inner.lock().unwrap();
+        let total = inner.jobs.len();
+        let active = inner
+            .jobs
+            .iter()
+            .filter(|job| matches!(job.status.as_str(), "downloading" | "processing"))
+            .count();
+        let queued = inner.jobs.iter().filter(|job| job.status == "queued").count();
+        format!("{total} заданий, {queued} в очереди, {active} выполняется")
+    }
+
+    /* ------------------------------ история ----------------------------- */
+
+    pub fn history_list(&self) -> Vec<Value> {
+        self.history.lock().map(|items| items.clone()).unwrap_or_default()
+    }
+
+    pub fn history_get(&self, id: &str) -> Option<Value> {
+        self.history
+            .lock()
+            .ok()?
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+            .cloned()
+    }
+
+    pub fn history_remove(&self, id: &str) -> bool {
+        let removed = {
+            let Ok(mut history) = self.history.lock() else {
+                return false;
+            };
+            let before = history.len();
+            history.retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
+            let changed = history.len() != before;
+            if changed {
+                save_history(&history);
+            }
+            changed
+        };
+        if removed {
+            self.emit_state();
+        }
+        removed
+    }
+
+    pub fn history_clear(&self) {
+        if let Ok(mut history) = self.history.lock() {
+            history.clear();
+            save_history(&history);
+        }
+        self.emit_state();
+    }
+
+    fn record_history(&self, job: &Job, status: &str, file: Option<&Path>, error: Option<&str>, size: Option<u64>) {
+        let entry = json!({
+            "id": job.id,
+            "url": job.source_url,
+            "source": job.source,
+            "title": job.title,
+            "artist": job.artist,
+            "file": file.map(util::path_string)
+                .or_else(|| job.file.as_ref().map(|path| util::path_string(path))),
+            "dir": util::path_string(&job.dir),
+            "playlistTitle": job.playlist_title,
+            "status": status,
+            "error": error,
+            "fileSize": size.or(job.file_size),
+            "finishedAt": util::now_ms(),
+        });
+        if let Ok(mut history) = self.history.lock() {
+            if let Some(existing) = history
+                .iter_mut()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(job.id.as_str()))
+            {
+                *existing = entry;
+            } else {
+                history.push(entry);
+            }
+            let excess = history.len().saturating_sub(MAX_HISTORY);
+            if excess > 0 {
+                history.drain(0..excess);
+            }
+            save_history(&history);
+        }
+    }
+
     pub fn enqueue(&self, items: &[Value], opts: &Value) -> AppResult<Value> {
         let list: Vec<&Value> = items
             .iter()
@@ -238,7 +564,14 @@ impl Engine {
             .unwrap_or(true)
             && current.folder_per_playlist;
 
-        let root = current.download_dir.clone();
+        // Повтор из истории скачивает в ту же папку, где лежал файл.
+        let root = opts
+            .get("dir")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| current.download_dir.clone());
         let dir = match (&playlist_title, folder_per_playlist) {
             (Some(title), true) => root.join(title),
             _ => root,
@@ -261,6 +594,11 @@ impl Engine {
 
         {
             let mut inner = self.inner.lock().unwrap();
+            let mut reserved: Vec<PathBuf> = inner
+                .jobs
+                .iter()
+                .map(|job| job.file_path.clone())
+                .collect();
             for (index, item) in list.iter().enumerate() {
                 let title = item
                     .get("title")
@@ -279,22 +617,42 @@ impl Engine {
                 } else {
                     "{artist} - {title}".to_string()
                 };
-                let filename = util::format_filename(
+                let desired = util::format_filename(
                     &template,
                     index + 1,
                     &artist,
                     &title,
                     playlist_title.as_deref().unwrap_or(""),
                 );
-                let file_path = dir.join(format!("{filename}.mp3"));
+                // Свободное имя подбирается сразу: два разных трека с одинаковым
+                // названием получат `…` и `… (1)`, а не перезапишут друг друга.
+                let file_path = util::unique_path(&dir, &desired, "mp3", &reserved);
+                reserved.push(file_path.clone());
+                let filename = file_path
+                    .file_stem()
+                    .map(|value| value.to_string_lossy().to_string())
+                    .unwrap_or(desired);
+                let url = item
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let source = item
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| detect_source(&url))
+                    .to_string();
+                let source_url = item
+                    .get("sourceUrl")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| url.clone());
                 let job = Job {
                     id: uuid::Uuid::new_v4().to_string(),
                     batch_id: batch_id.clone(),
-                    url: item
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
+                    url,
+                    source,
+                    source_url,
                     title: if title.is_empty() {
                         "Без названия".to_string()
                     } else {
@@ -341,6 +699,11 @@ impl Engine {
                 inner.jobs.push(job);
             }
         }
+        self.save_queue(true);
+        crate::logging::info(
+            "downloads",
+            &format!("добавлено заданий: {total}, папка: {}", dir.display()),
+        );
 
         // Обложка плейлиста — рядом с треками.
         if let Some(title) = &playlist_title {
@@ -404,12 +767,14 @@ impl Engine {
         if queued {
             self.emit_job(job_id);
             self.emit_state();
+            self.save_queue(true);
             return true;
         }
         if let Some(pid) = pid {
             kill_tree(pid);
         }
         self.emit_job(job_id);
+        self.save_queue(true);
         true
     }
 
@@ -434,7 +799,7 @@ impl Engine {
             let Some(job) = inner.jobs.iter_mut().find(|job| job.id == job_id) else {
                 return false;
             };
-            if !matches!(job.status.as_str(), "error" | "canceled" | "skipped") {
+            if !matches!(job.status.as_str(), "error" | "canceled") {
                 return false;
             }
             job.status = "queued".to_string();
@@ -446,10 +811,34 @@ impl Engine {
             job.timed_out = false;
             job.error_text = None;
             job.output_tail.clear();
+            job.pid = None;
+            job.file = None;
+            job.file_size = None;
         }
         self.emit_job(job_id);
         self.emit_state();
+        self.save_queue(true);
         self.notify.notify_one();
+        true
+    }
+
+    /// Удаляет задание из очереди. Активную загрузку сначала нужно отменить.
+    pub fn remove(&self, job_id: &str) -> bool {
+        let removed = {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.active.as_deref() == Some(job_id) {
+                return false;
+            }
+            let index = inner.jobs.iter().position(|job| job.id == job_id);
+            index.map(|index| inner.jobs.remove(index))
+        };
+        let Some(job) = removed else {
+            return false;
+        };
+        cleanup_job_temp(&job);
+        let _ = std::fs::remove_file(config::data_dir().join(format!("cookies-{}.txt", job.id)));
+        self.emit_state();
+        self.save_queue(true);
         true
     }
 
@@ -461,6 +850,25 @@ impl Engine {
             });
         }
         self.emit_state();
+        self.save_queue(true);
+    }
+
+    /// Полностью очищает очередь. Активные процессы останавливаются.
+    pub fn clear_all(&self) {
+        self.cancel_all();
+        let jobs: Vec<Job> = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.active = None;
+            inner.jobs.drain(..).collect()
+        };
+        for job in &jobs {
+            cleanup_job_temp(job);
+            let _ = std::fs::remove_file(
+                config::data_dir().join(format!("cookies-{}.txt", job.id)),
+            );
+        }
+        self.emit_state();
+        self.save_queue(true);
     }
 
     pub fn shutdown(&self) {
@@ -471,6 +879,20 @@ impl Engine {
         for pid in pids {
             kill_tree(pid);
         }
+        {
+            let mut inner = self.inner.lock().unwrap();
+            for job in inner.jobs.iter_mut() {
+                if matches!(job.status.as_str(), "downloading" | "processing") {
+                    job.status = "queued".to_string();
+                    job.progress = 0.0;
+                    job.pid = None;
+                    job.cancel_requested = false;
+                }
+            }
+            inner.active = None;
+        }
+        self.save_queue(true);
+        crate::logging::info("app", "приложение закрывается, очередь сохранена");
     }
 
     /// Папки, которые сейчас используются загрузками (для проверки «открыть папку»).
@@ -493,6 +915,7 @@ impl Engine {
             inner.active = Some(job_id.to_string());
         }
         self.emit_job(job_id);
+        self.save_queue(true);
         self.last_activity_ms.store(util::now_ms(), Ordering::Relaxed);
 
         let snapshot = {
@@ -503,12 +926,10 @@ impl Engine {
             self.release_active();
             return;
         };
-
-        // Уже скачан — не тратим трафик.
-        if job.file_path.exists() && file_size(&job.file_path) > 1024 {
-            self.finish(&job, "skipped", None, Some("Уже скачан ранее"), None);
-            return;
-        }
+        crate::logging::info(
+            "downloads",
+            &format!("старт загрузки «{} — {}» ({})", job.artist, job.title, job.url),
+        );
 
         // Даём yt-dlp копию cookies: он перезаписывает файл на выходе, а оригинал
         // должен остаться нетронутым (и не занятым другим процессом).
@@ -700,12 +1121,10 @@ impl Engine {
             "download:@P@%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s".into(),
         );
         args.push("-o".into());
-        let template = util::path_string(&job.file_path)
-            .replace('%', "%%")
-            .trim_end_matches(".mp3")
-            .to_string()
-            + ".%(ext)s";
-        args.push(template);
+        // Пишем во временное имя, уникальное для задания. Финальное имя
+        // подбирается после успешной загрузки — см. `place_output`.
+        let temp_stem = job.dir.join(format!(".scd-tmp-{}", job.id));
+        args.push(format!("{}.%(ext)s", util::path_string(&temp_stem)));
 
         let is_youtube = {
             let lower = job.url.to_ascii_lowercase();
@@ -776,6 +1195,11 @@ impl Engine {
 
         if progress_event || status_event.is_some() {
             self.emit_job(job_id);
+            if progress_event {
+                self.save_queue(false);
+            } else {
+                self.save_queue(true);
+            }
         }
     }
 
@@ -789,45 +1213,48 @@ impl Engine {
         }
 
         if code == 0 {
-            let mut file = job.file_path.clone();
-            if !file.exists() {
-                if let Some(found) = find_output(&job) {
-                    file = found;
-                }
-            }
-            if file.exists() {
-                let size = file_size(&file);
-                if size > 1024 {
-                    self.finish(&job, "done", Some(&file), None, Some(size));
+            // yt-dlp писал во временное имя; теперь переносим в свободное финальное.
+            if let Some(produced) = find_temp_output(&job) {
+                if file_size(&produced) > 1024 {
+                    match place_output(&job, &produced) {
+                        Ok(file) => {
+                            let size = file_size(&file);
+                            cleanup_job_temp(&job);
+                            self.finish(&job, "done", Some(&file), None, Some(size));
+                        }
+                        Err(err) => {
+                            crate::logging::error(
+                                "files",
+                                &format!("не удалось сохранить «{}»: {err}", job.file_path.display()),
+                            );
+                            cleanup_job_temp(&job);
+                            self.finish(
+                                &job,
+                                "error",
+                                None,
+                                Some(
+                                    "Не удалось сохранить файл. Проверьте, существует ли папка \
+                                     загрузок и доступна ли она для записи.",
+                                ),
+                                None,
+                            );
+                        }
+                    }
                     return;
                 }
             }
-            if job.already_downloaded && job.file_path.exists() {
-                self.finish(
-                    &job,
-                    "skipped",
-                    Some(&job.file_path),
-                    Some("Уже скачан ранее"),
-                    None,
-                );
+            // Совместимость: файл мог оказаться сразу по финальному пути.
+            if job.file_path.exists() && file_size(&job.file_path) > 1024 {
+                let size = file_size(&job.file_path);
+                self.finish(&job, "done", Some(&job.file_path), None, Some(size));
                 return;
             }
             let message = job
                 .error_text
                 .clone()
                 .unwrap_or_else(|| "Файл не был создан. Проверьте лог.".to_string());
+            cleanup_job_temp(&job);
             self.finish(&job, "error", None, Some(&message), None);
-            return;
-        }
-
-        if code == 1 && job.already_downloaded {
-            self.finish(
-                &job,
-                "skipped",
-                Some(&job.file_path),
-                Some("Уже скачан ранее"),
-                None,
-            );
             return;
         }
 
@@ -918,24 +1345,33 @@ impl Engine {
             inner.active = None;
         }
 
-        if status == "done" || status == "skipped" {
-            let entry = json!({
-                "title": job.title,
-                "artist": job.artist,
-                "file": file.map(util::path_string).or_else(|| Some(util::path_string(&job.file_path))),
-                "dir": util::path_string(&job.dir),
-                "playlistTitle": job.playlist_title,
-                "finishedAt": util::now_ms(),
-            });
-            let mut history = self.history.lock().unwrap();
-            history.push(entry);
-            let excess = history.len().saturating_sub(MAX_HISTORY);
-            if excess > 0 {
-                history.drain(0..excess);
-            }
-            let snapshot = history.clone();
-            drop(history);
-            save_history(&snapshot);
+        self.record_history(job, status, file, error, file_size);
+        self.save_queue(true);
+
+        match status {
+            "done" | "skipped" => crate::logging::info(
+                "downloads",
+                &format!(
+                    "готово: «{} — {}» → {}",
+                    job.artist,
+                    job.title,
+                    file.map(|path| util::path_string(path))
+                        .unwrap_or_else(|| util::path_string(&job.file_path))
+                ),
+            ),
+            "error" => crate::logging::error(
+                "downloads",
+                &format!(
+                    "ошибка загрузки «{} — {}»: {}",
+                    job.artist,
+                    job.title,
+                    error.unwrap_or("неизвестная ошибка")
+                ),
+            ),
+            _ => crate::logging::info(
+                "downloads",
+                &format!("загрузка «{} — {}» остановлена", job.artist, job.title),
+            ),
         }
 
         self.emit_job(&job.id);
@@ -949,12 +1385,44 @@ impl Engine {
 }
 
 fn load_history() -> Vec<Value> {
-    let Ok(text) = std::fs::read_to_string(config::history_path()) else {
+    let path = config::history_path();
+    let Some(value) = crate::store::read_json(&path) else {
+        if path.exists() {
+            crate::logging::error("history", "history.json повреждён, файл отложен");
+            crate::store::quarantine(&path);
+        }
         return Vec::new();
     };
-    let Ok(mut items) = serde_json::from_str::<Vec<Value>>(&text) else {
-        return Vec::new();
+    let mut items = match value {
+        Value::Array(items) => items,
+        other => other
+            .get("history")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
     };
+    // Совместимость с историей 2.0: там не было id, статуса и сервиса.
+    for item in items.iter_mut() {
+        let Some(map) = item.as_object_mut() else {
+            continue;
+        };
+        if !map.contains_key("id") {
+            map.insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
+        }
+        if !map.contains_key("status") {
+            map.insert("status".into(), json!("done"));
+        }
+        if !map.contains_key("source") {
+            let url = map.get("url").and_then(Value::as_str).unwrap_or_default();
+            map.insert("source".into(), json!(detect_source(url)));
+        }
+        if !map.contains_key("url") {
+            map.insert("url".into(), Value::Null);
+        }
+        if !map.contains_key("error") {
+            map.insert("error".into(), Value::Null);
+        }
+    }
     let excess = items.len().saturating_sub(MAX_HISTORY);
     if excess > 0 {
         items.drain(0..excess);
@@ -963,9 +1431,134 @@ fn load_history() -> Vec<Value> {
 }
 
 fn save_history(items: &[Value]) {
-    if let Ok(text) = serde_json::to_string(items) {
-        let _ = std::fs::write(config::history_path(), text);
+    let value = Value::Array(items.to_vec());
+    if let Err(err) = crate::store::write_json(&config::history_path(), &value) {
+        crate::logging::error("history", &format!("не удалось сохранить историю: {err}"));
     }
+}
+
+fn load_queue() -> Vec<Job> {
+    let path = config::queue_path();
+    let Some(value) = crate::store::read_json(&path) else {
+        if path.exists() {
+            crate::logging::error("queue", "queue.json повреждён, файл отложен");
+            crate::store::quarantine(&path);
+        }
+        return Vec::new();
+    };
+    let items = value
+        .get("jobs")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| value.as_array().cloned())
+        .unwrap_or_default();
+    let mut out: Vec<Job> = Vec::new();
+    for item in items {
+        let Some(mut job) = Job::from_queue(&item) else {
+            continue;
+        };
+        if job.id.is_empty() {
+            job.id = uuid::Uuid::new_v4().to_string();
+        }
+        if job.batch_id.is_empty() {
+            job.batch_id = job.id.clone();
+        }
+        if job.created_at == 0 {
+            job.created_at = util::now_ms();
+        }
+        if matches!(job.status.as_str(), "done" | "skipped") {
+            job.progress = 100.0;
+        }
+        if out.iter().any(|other| other.id == job.id) {
+            continue;
+        }
+        out.push(job);
+    }
+    out
+}
+
+// Старые имена функций оставлены для мест вызова, но теперь работают по id
+// задания и не могут задеть чужой файл с похожим названием.
+fn find_temp_output(job: &Job) -> Option<PathBuf> {
+    let prefix = format!(".scd-tmp-{}", job.id).to_lowercase();
+    let entries = std::fs::read_dir(&job.dir).ok()?;
+    let mut best: Option<(u64, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if !name.starts_with(&prefix) {
+            continue;
+        }
+        let is_audio = [
+            ".mp3", ".m4a", ".webm", ".opus", ".aac", ".mp4", ".ogg", ".flac",
+        ]
+        .iter()
+        .any(|ext| name.ends_with(*ext));
+        if !is_audio {
+            continue;
+        }
+        let path = entry.path();
+        let size = file_size(&path);
+        if best.as_ref().map(|(current, _)| size > *current).unwrap_or(true) {
+            best = Some((size, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// Переносит готовый временный файл в свободное финальное имя.
+fn place_output(job: &Job, produced: &Path) -> std::io::Result<PathBuf> {
+    let extension = produced
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("mp3")
+        .to_string();
+
+    for _ in 0..64 {
+        let target = util::unique_path(&job.dir, &job.filename, &extension, &[]);
+        if produced == target.as_path() {
+            return Ok(target);
+        }
+        // hard_link атомарно падает, если целевое имя уже занято.
+        match std::fs::hard_link(produced, &target) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(produced);
+                return Ok(target);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => {
+                if target.exists() {
+                    continue;
+                }
+                return std::fs::rename(produced, &target).map(|_| target);
+            }
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "не удалось подобрать свободное имя файла",
+    ))
+}
+
+/// Удаляет только временные файлы этого задания (по его id).
+fn cleanup_job_temp(job: &Job) {
+    let prefix = format!(".scd-tmp-{}", job.id).to_lowercase();
+    let Ok(entries) = std::fs::read_dir(&job.dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.starts_with(&prefix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn cleanup_parts(job: &Job) {
+    cleanup_job_temp(job);
+}
+
+fn cleanup_temps(job: &Job) {
+    cleanup_job_temp(job);
 }
 
 async fn read_stream<R>(engine: Arc<Engine>, job_id: String, stream: R, log_path: PathBuf)
@@ -982,8 +1575,8 @@ where
         .ok();
     while let Ok(Some(line)) = reader.next_line().await {
         if let Some(file) = log.as_mut() {
-            let _ = file.write_all(line.as_bytes()).await;
-            let _ = file.write_all(b"\n").await;
+            let safe = crate::logging::redact(&line);
+            let _ = file.write_all(safe.as_bytes()).await;
         }
         engine.handle_line(&job_id, &line);
     }
@@ -1053,52 +1646,6 @@ fn humanize_error(message: &str) -> String {
 
 fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
-}
-
-fn find_output(job: &Job) -> Option<PathBuf> {
-    let prefix = job.filename.to_lowercase();
-    let entries = std::fs::read_dir(&job.dir).ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.starts_with(&prefix) && name.ends_with(".mp3") {
-            return Some(entry.path());
-        }
-    }
-    None
-}
-
-fn cleanup_parts(job: &Job) {
-    let prefix = job.filename.to_lowercase();
-    let Ok(entries) = std::fs::read_dir(&job.dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.starts_with(&prefix)
-            && (name.ends_with(".part") || name.ends_with(".ytdl") || name.ends_with(".temp"))
-        {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
-fn cleanup_temps(job: &Job) {
-    let prefix = job.filename.to_lowercase();
-    let Ok(entries) = std::fs::read_dir(&job.dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if !name.starts_with(&prefix) {
-            continue;
-        }
-        let is_temp = [".m4a", ".webm", ".opus", ".aac", ".mp4", ".part", ".ytdl", ".temp"]
-            .iter()
-            .any(|ext| name.ends_with(ext));
-        if is_temp {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
 }
 
 async fn fetch_image(urls: &[String]) -> Option<Vec<u8>> {

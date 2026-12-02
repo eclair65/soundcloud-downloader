@@ -2,16 +2,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod auth;
+mod components;
 mod config;
 mod downloads;
 mod error;
 mod events;
 mod http;
+mod logging;
 mod platforms;
 mod sc;
+mod secrets;
 mod server;
 mod shell;
+mod single;
 mod spotify;
+mod store;
+mod updater;
 mod util;
 mod winenv;
 
@@ -75,6 +81,19 @@ fn webview_candidates() -> Vec<PathBuf> {
 
 
 fn main() {
+    if !single::acquire() {
+        single::already_running_message();
+        return;
+    }
+    crate::logging::info(
+        "app",
+        &format!(
+            "запуск SoundCloud Downloader {} ({})",
+            config::app_version(),
+            config::base_dir().display()
+        ),
+    );
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(4)

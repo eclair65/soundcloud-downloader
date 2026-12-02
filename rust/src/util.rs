@@ -32,11 +32,58 @@ pub fn safe_name(value: &str, max: usize) -> String {
     let trimmed = cleaned.trim();
     let trimmed = trimmed.trim_end_matches(['.', ' ']);
     let result: String = trimmed.chars().take(max).collect();
-    let result = result.trim().trim_end_matches(['.', ' ']).to_string();
+    let mut result = result.trim().trim_end_matches(['.', ' ']).to_string();
     if result.is_empty() {
-        "Без названия".to_string()
-    } else {
-        result
+        result = "Без названия".to_string();
+    }
+    // Имена устройств Windows (CON, NUL, COM1…) нельзя использовать даже с расширением.
+    if is_reserved_name(&result) {
+        result = format!("_{result}");
+    }
+    result
+}
+
+/// Зарезервированные имена Windows.
+pub fn is_reserved_name(value: &str) -> bool {
+    let upper = value.trim().to_ascii_uppercase();
+    let base = upper.split('.').next().unwrap_or("").trim();
+    matches!(
+        base,
+        "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+    ) || (base.len() == 4
+        && (base.starts_with("COM") || base.starts_with("LPT"))
+        && base.as_bytes()[3].is_ascii_digit()
+        && base.as_bytes()[3] != b'0')
+}
+
+/// Подбирает свободное имя: `Song.mp3`, `Song (1).mp3`, `Song (2).mp3`.
+///
+/// `reserved` — пути, которые уже заняты заданиями в очереди, но ещё не
+/// созданы на диске. Длина полного пути ограничена, чтобы Windows не отказала.
+pub fn unique_path(dir: &std::path::Path, stem: &str, ext: &str, reserved: &[std::path::PathBuf]) -> std::path::PathBuf {
+    let ext = ext.trim_start_matches('.');
+    let dir_text = path_string(dir);
+    let budget = 240usize.saturating_sub(dir_text.chars().count() + 1 + ext.len() + 1);
+    let base: String = safe_name(stem, 110).chars().take(budget.max(8)).collect();
+    let base = base.trim().trim_end_matches(['.', ' ']).to_string();
+    let base = if base.is_empty() { "Без названия".to_string() } else { base };
+
+    let mut index = 0usize;
+    loop {
+        let name = if index == 0 {
+            format!("{base}.{ext}")
+        } else {
+            format!("{base} ({index}).{ext}")
+        };
+        let candidate = dir.join(name);
+        if !candidate.exists() && !reserved.iter().any(|path| path == &candidate) {
+            return candidate;
+        }
+        index += 1;
+        if index > 9999 {
+            // Крайний случай: гарантированно уникальное имя.
+            return dir.join(format!("{base} ({}).{ext}", now_ms()));
+        }
     }
 }
 

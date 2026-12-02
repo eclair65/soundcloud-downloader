@@ -20,14 +20,17 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use crate::auth;
+use crate::components;
 use crate::config;
 use crate::downloads::{self, engine};
 use crate::error::AppError;
 use crate::events;
+use crate::logging;
 use crate::platforms;
 use crate::sc;
 use crate::shell;
 use crate::spotify;
+use crate::updater;
 use crate::util;
 
 static STARTED_AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -43,6 +46,11 @@ pub struct AppState {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        if self.status >= 500 {
+            crate::logging::error("api", &format!("{}: {}", self.status, self.message));
+        } else if self.status >= 400 {
+            crate::logging::warn("api", &format!("{}: {}", self.status, self.message));
+        }
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         (status, Json(json!({ "error": self.message }))).into_response()
     }
@@ -78,8 +86,23 @@ pub fn router(port: u16) -> Router {
         .route("/api/downloads", get(downloads_state).post(downloads_enqueue))
         .route("/api/downloads/{id}/cancel", post(downloads_cancel))
         .route("/api/downloads/{id}/retry", post(downloads_retry))
+        .route("/api/downloads/{id}", axum::routing::delete(downloads_remove))
         .route("/api/downloads/clear", post(downloads_clear))
+        .route("/api/downloads/clear-all", post(downloads_clear_all))
         .route("/api/downloads/cancel-all", post(downloads_cancel_all))
+        .route("/api/history", get(history_list).delete(history_clear))
+        .route("/api/history/{id}", axum::routing::delete(history_remove))
+        .route("/api/history/{id}/retry", post(history_retry))
+        .route("/api/history/{id}/file", axum::routing::delete(history_delete_file))
+        .route("/api/update/check", get(update_check))
+        .route("/api/update/download", post(update_download))
+        .route("/api/update/install", post(update_install))
+        .route("/api/components", get(components_info))
+        .route("/api/components/check", post(components_check))
+        .route("/api/components/update", post(components_update))
+        .route("/api/components/rollback", post(components_rollback))
+        .route("/api/diagnostics", get(diagnostics))
+        .route("/api/logs/open", post(logs_open))
         .route("/api/open-folder", post(open_folder))
         .route("/api/pick-folder", post(pick_folder))
         .route("/api/events", get(sse))
@@ -96,6 +119,7 @@ async fn health() -> ApiResult {
         .unwrap_or(0);
     Ok(Json(json!({
         "ok": true,
+        "version": config::app_version(),
         "python": config::python_exe().exists(),
         "ffmpeg": config::ffmpeg_exe().exists(),
         "uptime": uptime,
@@ -344,13 +368,9 @@ async fn downloads_state() -> ApiResult {
     Ok(Json(engine().state()))
 }
 
-async fn downloads_enqueue(Json(body): Json<Value>) -> ApiResult {
-    let items = body
-        .get("items")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
+/// Превращает элементы списка в задания: Spotify-треки сначала находятся
+/// на YouTube. Общая функция для обычной загрузки и повтора из истории.
+async fn resolve_for_download(items: &[Value]) -> Result<Vec<Value>, AppError> {
     let mut resolved: Vec<Value> = Vec::new();
     for item in items.iter().take(500) {
         if item.get("source").and_then(Value::as_str) == Some("spotify") {
@@ -385,7 +405,16 @@ async fn downloads_enqueue(Json(body): Json<Value>) -> ApiResult {
             resolved.push(item.clone());
         }
     }
+    Ok(resolved)
+}
 
+async fn downloads_enqueue(Json(body): Json<Value>) -> ApiResult {
+    let items = body
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let resolved = resolve_for_download(&items).await?;
     let result = engine().enqueue(&resolved, &body)?;
     let mut payload = result;
     if let Some(map) = payload.as_object_mut() {
@@ -410,6 +439,184 @@ async fn downloads_clear() -> ApiResult {
 async fn downloads_cancel_all() -> ApiResult {
     engine().cancel_all();
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn downloads_remove(AxumPath(id): AxumPath<String>) -> ApiResult {
+    if !engine().remove(&id) {
+        return Err(AppError::bad_request(
+            "Не удалось удалить задание: возможно, оно ещё загружается. Сначала отмените загрузку.",
+        ));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn downloads_clear_all() -> ApiResult {
+    engine().clear_all();
+    Ok(Json(json!({ "ok": true })))
+}
+
+/* ------------------------------- история ------------------------------ */
+
+async fn history_list() -> ApiResult {
+    let mut items = engine().history_list();
+    items.reverse();
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn history_remove(AxumPath(id): AxumPath<String>) -> ApiResult {
+    // Удаляется только запись. Сам музыкальный файл остаётся на диске.
+    let removed = engine().history_remove(&id);
+    Ok(Json(json!({ "ok": removed, "fileKept": true })))
+}
+
+async fn history_clear() -> ApiResult {
+    engine().history_clear();
+    Ok(Json(json!({ "ok": true, "filesKept": true })))
+}
+
+async fn history_retry(AxumPath(id): AxumPath<String>) -> ApiResult {
+    let entry = engine()
+        .history_get(&id)
+        .ok_or_else(|| AppError::not_found("Запись истории не найдена."))?;
+    let url = entry
+        .get("url")
+        .and_then(Value::as_str)
+        .or_else(|| entry.get("sourceUrl").and_then(Value::as_str))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if url.is_empty() {
+        return Err(AppError::bad_request(
+            "В этой записи нет ссылки на источник — повторить загрузку нельзя.",
+        ));
+    }
+    let title = entry
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Без названия")
+        .to_string();
+    let artist = entry
+        .get("artist")
+        .and_then(Value::as_str)
+        .unwrap_or("Неизвестный автор")
+        .to_string();
+    let source = entry
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| detect_source(&url))
+        .to_string();
+    let item = json!({
+        "url": url,
+        "title": title,
+        "artist": artist,
+        "source": source,
+    });
+    let resolved = resolve_for_download(&[item]).await?;
+    let mut opts = json!({
+        "playlistTitle": Value::Null,
+        "folderPerPlaylist": false,
+    });
+    if let Some(dir) = entry.get("dir").and_then(Value::as_str) {
+        opts["dir"] = json!(dir);
+    }
+    let result = engine().enqueue(&resolved, &opts)?;
+    Ok(Json(result))
+}
+
+async fn history_delete_file(AxumPath(id): AxumPath<String>) -> ApiResult {
+    let entry = engine()
+        .history_get(&id)
+        .ok_or_else(|| AppError::not_found("Запись истории не найдена."))?;
+    let file = entry
+        .get("file")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let mut deleted = false;
+    if let Some(path) = file {
+        if path.exists() {
+            if !allowed_folders().iter().any(|folder| is_inside(folder, &path)) {
+                return Err(AppError::bad_request("Файл находится вне папки загрузок."));
+            }
+            std::fs::remove_file(&path).map_err(|err| {
+                AppError::internal(format!("Не удалось удалить файл: {err}"))
+            })?;
+            deleted = true;
+            logging::info(
+                "history",
+                &format!("файл удалён по запросу пользователя: {}", path.display()),
+            );
+        }
+    }
+    engine().history_remove(&id);
+    Ok(Json(json!({ "ok": true, "fileDeleted": deleted })))
+}
+
+/* --------------------------- обновления ------------------------------- */
+
+async fn update_check() -> ApiResult {
+    Ok(Json(updater::check().await))
+}
+
+async fn update_download() -> ApiResult {
+    Ok(Json(updater::download().await?))
+}
+
+async fn update_install() -> ApiResult {
+    Ok(Json(updater::install()?))
+}
+
+/* ---------------------------- компоненты ------------------------------ */
+
+async fn components_info() -> ApiResult {
+    Ok(Json(components::info()))
+}
+
+async fn components_check() -> ApiResult {
+    Ok(Json(components::check().await))
+}
+
+async fn components_update(Json(body): Json<Value>) -> ApiResult {
+    let component = body
+        .get("component")
+        .and_then(Value::as_str)
+        .unwrap_or("ytdlp");
+    match component {
+        "ffmpeg" => Ok(Json(components::update_ffmpeg().await?)),
+        "ytdlp" | "yt-dlp" => Ok(Json(components::update_ytdlp().await?)),
+        other => Err(AppError::bad_request(format!(
+            "Неизвестный компонент: {other}."
+        ))),
+    }
+}
+
+async fn components_rollback(Json(body): Json<Value>) -> ApiResult {
+    let component = body
+        .get("component")
+        .and_then(Value::as_str)
+        .unwrap_or("ytdlp");
+    match component {
+        "ffmpeg" => Ok(Json(components::rollback_ffmpeg()?)),
+        "ytdlp" | "yt-dlp" => Ok(Json(components::rollback_ytdlp()?)),
+        other => Err(AppError::bad_request(format!(
+            "Неизвестный компонент: {other}."
+        ))),
+    }
+}
+
+/* ---------------------------- диагностика ----------------------------- */
+
+async fn diagnostics() -> ApiResult {
+    Ok(Json(json!({ "text": logging::diagnostics() })))
+}
+
+async fn logs_open() -> ApiResult {
+    let dir = logging::log_dir();
+    config::ensure_dir(&dir);
+    tokio::task::spawn_blocking(move || shell::open_folder(&dir))
+        .await
+        .map_err(|err| AppError::internal(format!("Не удалось открыть журнал: {err}")))?
+        .map_err(AppError::internal)?;
+    Ok(Json(json!({ "ok": true, "path": util::path_string(&logging::log_dir()) })))
 }
 
 /// Папки, которые приложению разрешено открывать: текущая папка загрузок,
