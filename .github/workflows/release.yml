@@ -117,8 +117,9 @@ jobs:
           if (-not $ffmpeg) { throw 'ffmpeg.exe not found in archive' }
           $root = $ffmpeg.Directory.Parent
           Copy-Item (Join-Path $root.FullName '*') $bin -Recurse -Force
-          & (Join-Path $bin 'bin/ffmpeg.exe') -version | Select-Object -First 1
+          $versionText = & (Join-Path $bin 'bin/ffmpeg.exe') -version 2>&1
           if ($LASTEXITCODE -ne 0) { throw 'Bundled FFmpeg does not start' }
+          $versionText | Select-Object -First 1 | Write-Host
 
       - name: Create portable archive
         run: |
