@@ -14,7 +14,7 @@ use crate::error::{AppError, AppResult};
 
 const YTDLP_BACKUP_PREFIX: &str = "yt-dlp-";
 const FFMPEG_BACKUP_PREFIX: &str = "ffmpeg-";
-const FFMPEG_URL: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+const FFMPEG_API: &str = "https://api.github.com/repos/GyanD/codexffmpeg/releases/latest";
 const FFMPEG_VERSION_URL: &str = "https://www.gyan.dev/ffmpeg/builds/release-version";
 const YTDLP_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
 const YTDLP_PYPI: &str = "https://pypi.org/pypi/yt-dlp/json";
@@ -64,6 +64,70 @@ pub fn info() -> Value {
     })
 }
 
+#[derive(Debug, Clone)]
+struct FfmpegAsset {
+    version: String,
+    url: String,
+    size: u64,
+    sha256: Option<String>,
+}
+
+/// Берёт свежую сборку essentials с GitHub-зеркала GyanD/codexffmpeg.
+/// GitHub доступнее и быстрее, чем прямой gyan.dev, и отдаёт SHA-256.
+async fn latest_ffmpeg_asset() -> Option<FfmpegAsset> {
+    let (status, text) = crate::http::get_text(
+        FFMPEG_API,
+        &[("Accept", "application/vnd.github+json")],
+        1,
+    )
+    .await?;
+    if status != 200 {
+        return None;
+    }
+    let value = serde_json::from_str::<Value>(&text).ok()?;
+    let version = value
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    if version.is_empty() {
+        return None;
+    }
+    for asset in value.get("assets").and_then(Value::as_array)? {
+        let name = asset
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !name.ends_with("-essentials_build.zip") {
+            continue;
+        }
+        let url = asset
+            .get("browser_download_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if url.is_empty() {
+            continue;
+        }
+        let size = asset.get("size").and_then(Value::as_u64).unwrap_or(0);
+        let digest = asset
+            .get("digest")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim_start_matches("sha256:")
+            .to_string();
+        return Some(FfmpegAsset {
+            version,
+            url,
+            size,
+            sha256: if digest.is_empty() { None } else { Some(digest) },
+        });
+    }
+    None
+}
+
 /// Проверяет, есть ли новые версии yt-dlp и FFmpeg.
 pub async fn check() -> Value {
     let current_ytdlp = ytdlp_version();
@@ -91,13 +155,19 @@ pub async fn check() -> Value {
         }
     };
 
-    let latest_ffmpeg = {
-        let (status, text) = crate::http::get_text(FFMPEG_VERSION_URL, &[], 1).await.unwrap_or((0, String::new()));
-        if status == 200 {
-            let text = text.trim().to_string();
-            if text.is_empty() { None } else { Some(text) }
-        } else {
-            None
+    let latest_ffmpeg = match latest_ffmpeg_asset().await {
+        Some(asset) => Some(asset.version),
+        None => {
+            // Резервный источник, если GitHub временно недоступен.
+            let (status, text) = crate::http::get_text(FFMPEG_VERSION_URL, &[], 1)
+                .await
+                .unwrap_or((0, String::new()));
+            if status == 200 {
+                let text = text.trim().to_string();
+                if text.is_empty() { None } else { Some(text) }
+            } else {
+                None
+            }
         }
     };
 
@@ -295,10 +365,19 @@ pub fn rollback_ytdlp() -> AppResult<Value> {
 
 pub async fn update_ffmpeg() -> AppResult<Value> {
     ensure_idle()?;
-    crate::logging::info("components", "скачивание FFmpeg");
-    let client = crate::http::http();
+    let Some(asset) = latest_ffmpeg_asset().await else {
+        return Err(AppError::new(
+            502,
+            "Не удалось получить список сборок FFmpeg с GitHub. Попробуйте позже.",
+        ));
+    };
+    crate::logging::info(
+        "components",
+        &format!("скачивание FFmpeg {}", asset.version),
+    );
+    let client = crate::http::download_client();
     let response = client
-        .get(FFMPEG_URL)
+        .get(&asset.url)
         .send()
         .await
         .map_err(|err| AppError::new(502, format!("Не удалось скачать FFmpeg: {err}")))?;
@@ -314,6 +393,25 @@ pub async fn update_ffmpeg() -> AppResult<Value> {
         .map_err(|err| AppError::new(502, format!("Загрузка FFmpeg оборвалась: {err}")))?;
     if bytes.len() < 1024 * 1024 {
         return Err(AppError::bad_request("Архив FFmpeg выглядит повреждённым."));
+    }
+    if asset.size > 0 && bytes.len() as u64 != asset.size {
+        return Err(AppError::bad_request(
+            "Размер архива FFmpeg не совпал с ожидаемым. Обновление отменено.",
+        ));
+    }
+    let Some(expected) = asset.sha256.clone() else {
+        return Err(AppError::bad_request(
+            "Для сборки FFmpeg нет контрольной суммы SHA-256. Обновление отменено.",
+        ));
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected.trim()) {
+        crate::logging::error("components", "контрольная сумма FFmpeg не совпала");
+        return Err(AppError::bad_request(
+            "Архив FFmpeg повреждён (не совпала контрольная сумма). Обновление отменено.",
+        ));
     }
 
     let updates = crate::config::updates_dir();
@@ -344,8 +442,15 @@ pub async fn update_ffmpeg() -> AppResult<Value> {
         })
         .map_err(|err| AppError::internal(format!("Не удалось сохранить старый FFmpeg: {err}")))?;
     }
-    copy_dir(&root, &target)
-        .map_err(|err| AppError::internal(format!("Не удалось установить FFmpeg: {err}")))?;
+    if let Err(err) = copy_dir(&root, &target) {
+        let _ = std::fs::remove_dir_all(&target);
+        if backup.exists() {
+            let _ = std::fs::rename(&backup, &target);
+        }
+        return Err(AppError::internal(format!(
+            "Не удалось установить FFmpeg: {err}. Выполнен автоматический откат."
+        )));
+    }
 
     if crate::config::ffmpeg_exe().is_file() && ffmpeg_version().is_some() {
         let current = ffmpeg_version();

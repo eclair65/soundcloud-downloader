@@ -197,7 +197,7 @@ pub async fn download() -> AppResult<Value> {
     }
 
     crate::logging::info("update", &format!("скачиваем {}", info.asset_name));
-    let client = crate::http::http();
+    let client = crate::http::download_client();
     let response = client
         .get(parsed)
         .header(reqwest::header::ACCEPT, "application/octet-stream")

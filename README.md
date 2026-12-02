@@ -33,8 +33,8 @@
 ## Скачать готовое приложение
 
 Готовый портативный архив и установщик лежат в разделе **Releases** этого
-репозитория (`SoundCloud-Downloader-2.1.0-windows-x64.zip` и
-`SoundCloud-Downloader-2.1.0-setup.exe`). Портативный архив достаточно
+репозитория (`SoundCloud-Downloader-2.1.1-windows-x64.zip` и
+`SoundCloud-Downloader-2.1.1-setup.exe`). Портативный архив достаточно
 распаковать и запустить `SoundCloud Downloader.exe`.
 
 ## Подключение аккаунтов

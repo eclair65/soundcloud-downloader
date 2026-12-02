@@ -10,38 +10,49 @@ pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 pub const ACCEPT_LANGUAGE: &str = "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7";
 
 static CLIENT: OnceCell<Arc<reqwest::Client>> = OnceCell::new();
+static DOWNLOAD_CLIENT: OnceCell<Arc<reqwest::Client>> = OnceCell::new();
+
+fn build_client(timeout: std::time::Duration) -> Arc<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(timeout)
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::limited(10));
+
+    // Если в Windows включён системный прокси (VPN-клиенты часто
+    // настраивают именно его), используем тот же прокси, что и браузер.
+    if let Some(proxy) = crate::winenv::system_proxy() {
+        if let Ok(proxy) = reqwest::Proxy::all(&proxy) {
+            builder = builder.proxy(proxy);
+        }
+    }
+
+    Arc::new(
+        builder
+            .build()
+            .expect("не удалось создать HTTP-клиент"),
+    )
+}
 
 /// Клиент создаётся один раз: переиспользование пула соединений заметно
 /// ускоряет поиск и обложки по сравнению с `fetch()` на каждый запрос.
 pub fn http() -> Arc<reqwest::Client> {
     CLIENT
-        .get_or_init(|| {
-            let mut builder = reqwest::Client::builder()
-                .user_agent(USER_AGENT)
-                .timeout(std::time::Duration::from_secs(45))
-                .connect_timeout(std::time::Duration::from_secs(15))
-                .redirect(reqwest::redirect::Policy::limited(10));
+        .get_or_init(|| build_client(std::time::Duration::from_secs(45)))
+        .clone()
+}
 
-            // Если в Windows включён системный прокси (VPN-клиенты часто
-            // настраивают именно его), используем тот же прокси, что и браузер.
-            if let Some(proxy) = crate::winenv::system_proxy() {
-                if let Ok(proxy) = reqwest::Proxy::all(&proxy) {
-                    builder = builder.proxy(proxy);
-                }
-            }
-
-            Arc::new(
-                builder
-                    .build()
-                    .expect("не удалось создать HTTP-клиент"),
-            )
-        })
+/// Отдельный клиент для больших файлов (обновления приложения и компонентов).
+/// Общий 45-секундный лимит обрывал скачивание 100–150 МБ на медленной сети.
+pub fn download_client() -> Arc<reqwest::Client> {
+    DOWNLOAD_CLIENT
+        .get_or_init(|| build_client(std::time::Duration::from_secs(30 * 60)))
         .clone()
 }
 
 /// Скачивает файл целиком с ограничением размера.
 pub async fn download_bytes(url: &str, max: u64) -> Result<Vec<u8>, String> {
-    let response = http()
+    let response = download_client()
         .get(url)
         .header(reqwest::header::ACCEPT_LANGUAGE, ACCEPT_LANGUAGE)
         .send()
